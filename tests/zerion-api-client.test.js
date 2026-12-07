@@ -1,5 +1,6 @@
 import { describe, expect, jest, test } from '@jest/globals'
 
+import { ProviderErrorReason } from '@tetherto/wdk-wallet'
 import { ValueError } from '@tetherto/wdk-wallet/protocols'
 
 import { ZerionApiClient } from '../src/zerion-api-client.js'
@@ -19,14 +20,14 @@ describe('ZerionApiClient', () => {
     const fetch = jest.fn(async () => stalledJsonResponse(200))
     const client = new ZerionApiClient({ apiKey: 'zk_test', fetch, timeoutMs: 10, maxRetries: 0 })
 
-    await expect(client.getChains()).rejects.toMatchObject({ code: 'network_error', status: 0 })
+    await expect(client.getChains()).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT', reason: ProviderErrorReason.REQUEST_TIMEOUT, status: 0 })
   })
 
   test('should keep the timeout active while reading an error response body', async () => {
     const fetch = jest.fn(async () => stalledJsonResponse(503))
     const client = new ZerionApiClient({ apiKey: 'zk_test', fetch, timeoutMs: 10, maxRetries: 0 })
 
-    await expect(client.getChains()).rejects.toMatchObject({ code: 'network_error', status: 0 })
+    await expect(client.getChains()).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT', reason: ProviderErrorReason.REQUEST_TIMEOUT, status: 0 })
   })
 })
 
@@ -116,7 +117,7 @@ describe('ZerionApiClient requests', () => {
     }))
     const client = new ZerionApiClient({ apiKey: 'zk_test', fetch, maxRetries: 0 })
 
-    await expect(client.getChains()).rejects.toMatchObject({ code: 'network_error', status: 0 })
+    await expect(client.getChains()).rejects.toMatchObject({ code: 'NETWORK_ERROR', reason: ProviderErrorReason.NETWORK_ERROR, status: 0 })
   })
 
   test('should describe non-error rejections', async () => {
@@ -125,7 +126,7 @@ describe('ZerionApiClient requests', () => {
 
     const error = await client.getChains().catch(err => err)
 
-    expect(error).toMatchObject({ code: 'network_error', status: 0 })
+    expect(error).toMatchObject({ code: 'NETWORK_ERROR', reason: ProviderErrorReason.NETWORK_ERROR, status: 0 })
     expect(error.message).toContain('socket closed')
   })
 
@@ -152,7 +153,7 @@ describe('ZerionApiClient requests', () => {
     const error = await client.getChains().catch(err => err)
 
     expect(error).toBeInstanceOf(ZerionApiError)
-    expect(error).toMatchObject({ code: 'rate_limited', reason: 'rate_limited', status: 503, message: 'Slow down' })
+    expect(error).toMatchObject({ code: 'rate_limited', reason: 'INTERNAL_SERVER_ERROR', status: 503, message: 'Slow down' })
     expect(error.details.body).toEqual(DUMMY_ERROR_BODY)
     expect(fetch).toHaveBeenCalledTimes(3)
   })
@@ -230,9 +231,10 @@ describe('ZerionApiClient requests', () => {
     const error = await client.getChains().catch(err => err)
 
     expect(error).toBeInstanceOf(ZerionApiError)
-    expect(error).toMatchObject({ code: 'network_error', status: 0 })
+    expect(error).toMatchObject({ code: 'NETWORK_ERROR', reason: ProviderErrorReason.NETWORK_ERROR, status: 0 })
     expect(error.message).toContain('fetch failed')
     expect(error.details.url).toBe('https://api.zerion.io/v1/chains/')
+    expect(error.cause).toBeInstanceOf(TypeError)
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
@@ -251,5 +253,33 @@ describe('ZerionApiClient requests', () => {
     const client = new ZerionApiClient({ apiKey: 'zk_test', fetch })
 
     await expect(client.getChains()).rejects.toMatchObject({ code: 'api_error', status: 403, message: 'HTTP 403' })
+  })
+})
+
+describe('ZerionApiClient error reasons', () => {
+  test.each([
+    [400, 'api_error'],
+    [401, ProviderErrorReason.UNAUTHORIZED],
+    [403, ProviderErrorReason.FORBIDDEN],
+    [404, 'not_found'],
+    [408, ProviderErrorReason.REQUEST_TIMEOUT],
+    [500, ProviderErrorReason.INTERNAL_SERVER_ERROR],
+    [503, ProviderErrorReason.INTERNAL_SERVER_ERROR]
+  ])('should map HTTP %s to the reason %s and keep the api title in code', async (status, reason) => {
+    const title = status === 404 ? 'not_found' : 'api_error'
+    const fetch = jest.fn(async () => ({
+      ok: false,
+      status,
+      headers: { get: () => null },
+      json: async () => ({ errors: [{ title, detail: 'failed' }] })
+    }))
+    const client = new ZerionApiClient({ apiKey: 'zk_test', fetch, maxRetries: 0 })
+
+    const error = await client.getChains().catch(err => err)
+
+    expect(error).toBeInstanceOf(ZerionApiError)
+    expect(error.reason).toBe(reason)
+    expect(error.code).toBe(title)
+    expect(error.status).toBe(status)
   })
 })

@@ -40,6 +40,18 @@
 
 /** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeOptions} ZerionSwidgeOptions */
 
+/** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeStatusOptions} ZerionSwidgeStatusOptions */
+
+/** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeStatusResult} ZerionSwidgeStatusResult */
+
+/** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeSupportedChain} ZerionSwidgeSupportedChain */
+
+/** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeSupportedToken} ZerionSwidgeSupportedToken */
+
+/** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeSupportedTokensOptions} ZerionSwidgeSupportedTokensOptions */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiClientConfig} ZerionApiClientConfig */
+
 /** @typedef {import('./src/errors.js').ZerionApiErrorDetails} ZerionApiErrorDetails */
 
 /** @typedef {import('./src/errors.js').ZerionQuoteErrorDetails} ZerionQuoteErrorDetails */
@@ -50,4 +62,4 @@ export { ISwidgeProtocol } from '@tetherto/wdk-wallet/protocols'
 
 export { ZerionApiClient } from './src/zerion-api-client.js'
 
-export { ZerionApiError, ZerionQuoteError, toSwidgeErrorReason } from './src/errors.js'
+export { ZerionApiError, ZerionQuoteError, NO_ROUTE_FOUND, toProviderErrorReason, toSwidgeErrorReason } from './src/errors.js'

@@ -41,6 +41,11 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * single user operation, standard accounts send it first and wait for it to confirm.
      * Every transaction produced is listed in the result's `transactions` array.
      *
+     * Errors thrown once execution has started carry a `transactions` array with the transactions sent so far
+     * (for example a confirmed approval when the swap send fails). A `ProviderError` with reason
+     * `'BROADCAST_OUTCOME_UNKNOWN'` means the last transaction may have been broadcast: reconcile the account's
+     * state before retrying.
+     *
      * @param {ZerionSwidgeOptions} options - The swidge options.
      * @param {SwidgeProtocolConfig & Record<string, unknown>} [config] - Overrides for the fee caps, plus erc-4337
      *   execution options (e.g. paymaster configuration) forwarded to the account.
@@ -50,37 +55,65 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @throws {InvalidTokenError} If a token cannot be resolved on its chain.
      * @throws {ProviderRequiredError} If the account is not connected to a provider.
      * @throws {ProviderError} If the Zerion API, the account's provider, or the approval transaction fails.
-     * @throws {ZerionQuoteError} If no executable route is available or the minimum output is not met.
+     * @throws {SwidgeError} If no executable route is available or the minimum output is not met
+     *   ({@link ZerionQuoteError}), or the account cannot cover the network fee (`reason: 'INSUFFICIENT_BALANCE'`).
      * @throws {MaximumFeeExceededError} If a configured fee cap is exceeded or cannot be verified.
      */
     swidge(options: ZerionSwidgeOptions, config?: SwidgeProtocolConfig & Record<string, unknown>): Promise<SwidgeResult>;
     /**
      * Quotes the estimated costs and output of a same-chain swap or cross-chain bridge.
+     * Quotes are non-binding; the best route across Zerion's aggregated liquidity
+     * sources is selected automatically.
      *
      * @param {ZerionSwidgeOptions} options - The swidge options.
      * @returns {Promise<SwidgeQuote>} The quoted swidge details.
+     * @throws {ReadOnlyAccountRequiredError} If the protocol was created without an account.
+     * @throws {ValueError} If the swidge options are not valid, including exact-output requests.
+     * @throws {InvalidTokenError} If a token cannot be resolved on its chain.
+     * @throws {ProviderRequiredError} If the account is not connected to a provider.
+     * @throws {ProviderError} If the Zerion API or the account's provider fails.
+     * @throws {SwidgeError} If no executable route is available ({@link ZerionQuoteError}), or the account cannot
+     *   cover the network fee (`reason: 'INSUFFICIENT_BALANCE'`).
      */
     quoteSwidge(options: ZerionSwidgeOptions): Promise<SwidgeQuote>;
     /**
      * Retrieves the current status of a swidge by inspecting the source transaction.
      *
+     * Same-chain swaps report 'completed' once the source transaction succeeds. For
+     * cross-chain bridges, the module reports 'pending' after a successful source
+     * transaction: destination settlement is handled by the routed bridge provider
+     * (see the quote's estimatedDuration) and is not yet tracked by the Zerion API.
+     *
      * @param {string} id - The swidge id returned by {@link swidge}: a transaction hash for same-chain swaps, or
      *   'fromChain:toChain:hash' for cross-chain bridges.
      * @param {ZerionSwidgeStatusOptions} [options] - Optional source/destination chain hints (used with plain-hash ids).
      * @returns {Promise<ZerionSwidgeStatusResult>} The current swidge status.
+     * @throws {ValueError} If the id is malformed, or the account is not on the id's source chain.
+     * @throws {NoSuchElementError} If no transaction exists for the id.
+     * @throws {ProviderRequiredError} If the account is not connected to a provider.
+     * @throws {ProviderError} If the provider fails to fetch the transaction.
      */
     getSwidgeStatus(id: string, options?: ZerionSwidgeStatusOptions): Promise<ZerionSwidgeStatusResult>;
     /**
      * Retrieves the chains on which Zerion supports trading.
      *
      * @returns {Promise<ZerionSwidgeSupportedChain[]>} The supported chains.
+     * @throws {ProviderError} If the Zerion API fails to return the chains or their native assets.
      */
     getSupportedChains(): Promise<ZerionSwidgeSupportedChain[]>;
     /**
      * Retrieves the tokens available for swidge operations, optionally scoped to a route.
      *
+     * For cross-chain routes (distinct fromChain and toChain), the Zerion swap
+     * token-picker is queried for each side of the route. For single-chain
+     * discovery, the top fungibles by market cap deployed on the chain are returned.
+     *
+     * Without chain filters, the account's chain is used, or Ethereum when the protocol has no connected account.
+     * A chain that Zerion does not support has no supported tokens, so the method returns an empty array.
+     *
      * @param {ZerionSwidgeSupportedTokensOptions} [options] - Optional source/destination chain filters.
      * @returns {Promise<ZerionSwidgeSupportedToken[]>} The supported tokens.
+     * @throws {ProviderError} If the Zerion API fails to return the tokens.
      */
     getSupportedTokens(options?: ZerionSwidgeSupportedTokensOptions): Promise<ZerionSwidgeSupportedToken[]>;
     /** @private */

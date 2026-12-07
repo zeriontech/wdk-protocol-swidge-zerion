@@ -14,8 +14,8 @@ A WDK Swidge protocol module that lets EVM wallet accounts swap and bridge token
 | | |
 |---|---|
 | WDK interface | `SwidgeProtocol` / `ISwidgeProtocol` from `@tetherto/wdk-wallet/protocols` (also exposes the legacy `SwapProtocol` and `BridgeProtocol` methods) |
-| WDK version | `@tetherto/wdk-wallet` `1.0.0-beta.20`, `@tetherto/wdk-wallet-evm` `1.0.0-beta.19`, `@tetherto/wdk-wallet-evm-erc-4337` `1.0.0-beta.20` |
-| Runtimes | Node.js ≥ 20, Bare (`bare.js` entry) |
+| WDK version | `@tetherto/wdk-wallet` `^1.0.0-beta.27` (tested with beta.28); tested with `@tetherto/wdk` `1.0.0-beta.24`, `@tetherto/wdk-wallet-evm` `1.0.0-beta.29`, `@tetherto/wdk-wallet-evm-erc-4337` `1.0.0-beta.28` |
+| Runtimes | Node.js ≥ 20, Bare ≥ 1.37 (`bare.js` entry) |
 | Provider | [Zerion API](https://developers.zerion.io) — `GET /v1/swap/quotes/`, `/v1/chains/`, `/v1/fungibles/`, `/v1/swap/fungibles/` |
 | Maintainer | [Zerion](https://zerion.io) — security reports: see [SECURITY.md](SECURITY.md) |
 
@@ -34,7 +34,7 @@ For documentation on the complete WDK ecosystem, see https://docs.wdk.tether.io.
 - **Ready-to-sign transactions**: no on-chain calldata construction in the client — the API returns the exact transaction, including approvals
 - **Account Abstraction**: works with standard EVM wallets and ERC-4337 smart accounts; approvals are bundled atomically for ERC-4337 accounts
 - **Auto-slippage**: when no slippage is configured, Zerion picks a value based on the pair's volatility and liquidity
-- **Fee transparency and caps**: itemised network / protocol / bridge fees, with `maxNetworkFeeBps` and `maxProtocolFeeBps` enforcement
+- **Fee transparency and caps**: itemised network / protocol / bridge fees; `swidge()` enforces `maxNetworkFeeBps` and `maxProtocolFeeBps` (quotes apply no caps, so they always show the costs)
 - **Data-driven token and chain discovery**: `getSupportedChains` and `getSupportedTokens` come straight from the Zerion API — no hardcoded lists
 - **WDK-native errors**: every failure is a typed WDK error (`ValueError`, `InvalidTokenError`, `ProviderError`, `SwidgeError`, `MaximumFeeExceededError`, ...) so wallet apps handle it like any other WDK module
 - **TypeScript definitions** and Bare runtime compatibility
@@ -45,58 +45,63 @@ For documentation on the complete WDK ecosystem, see https://docs.wdk.tether.io.
 npm install wdk-protocol-swidge-zerion
 ```
 
-The WDK wallet modules (`@tetherto/wdk-wallet`, `@tetherto/wdk-wallet-evm`, `@tetherto/wdk-wallet-evm-erc-4337`) are installed as pinned dependencies.
+The module depends on `@tetherto/wdk-wallet` with a caret range (`^1.0.0-beta.27`), so it shares one copy with `@tetherto/wdk`. WDK Core recognises protocols with `instanceof`, so a second copy would make `registerProtocol` ignore the module. Install the wallet module you use yourself, for example `@tetherto/wdk-wallet-evm` or `@tetherto/wdk-wallet-evm-erc-4337`; the module does not import either at runtime.
 
 You will need a Zerion API key: create one at https://dashboard.zerion.io. Copy [`.env.example`](.env.example) to `.env` to run the demo and the examples locally.
 
 ## 🚀 Quick Start
 
+> **Real funds.** The Zerion swap API serves mainnets only. Every `swidge()` call below signs and broadcasts a real transaction that spends real funds. Use a test wallet that holds only small amounts, and call `quoteSwidge()` first.
+
 ### Same-chain swap
 
 ```javascript
+import WDK from '@tetherto/wdk'
+import WalletManagerEvm from '@tetherto/wdk-wallet-evm'
 import ZerionProtocol from 'wdk-protocol-swidge-zerion'
-import { WalletAccountEvm } from '@tetherto/wdk-wallet-evm'
 
 const seed = 'test only example nut use this real life secret phrase must random'
 
-// Create EVM account (m/44'/60'/0'/0/0)
-const account = new WalletAccountEvm(seed, "0'/0/0", {
-  provider: 'https://ethereum-rpc.publicnode.com'
-})
+const USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7' // USD₮ on Ethereum
 
-const zerion = new ZerionProtocol(account, {
-  apiKey: 'YOUR_ZERION_API_KEY'
-})
+const wdk = new WDK(seed)
+  .registerWallet('ethereum', WalletManagerEvm, { provider: 'https://ethereum-rpc.publicnode.com' })
+  .registerProtocol('ethereum', 'zerion', ZerionProtocol, { apiKey: 'YOUR_ZERION_API_KEY' })
 
-// Quote: 1 WETH -> USDC on the account's chain
+const account = await wdk.getAccount('ethereum', 0)
+const zerion = account.getSwidgeProtocol('zerion')
+
+// Quote: 0.01 ETH -> USD₮ on the account's chain
 const quote = await zerion.quoteSwidge({
-  fromToken: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', // WETH
-  toToken: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', // USDC
-  fromTokenAmount: 10n ** 18n // 1 WETH (base units)
+  fromToken: 'native',
+  toToken: USDT,
+  fromTokenAmount: 10n ** 16n // 0.01 ETH (base units)
 })
 
 console.log(quote.toTokenAmount, quote.toTokenAmountMin, quote.fees)
 
-// Execute
+// Execute (REAL FUNDS)
 const result = await zerion.swidge({
-  fromToken: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
-  toToken: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
-  fromTokenAmount: 10n ** 18n,
+  fromToken: 'native',
+  toToken: USDT,
+  fromTokenAmount: 10n ** 16n,
   slippage: 0.01 // 1%
 })
 
 console.log(result.hash)
 ```
 
+You can also create the protocol directly from a wallet account: `new ZerionProtocol(account, { apiKey })`.
+
 ### Cross-chain bridge
 
 ```javascript
-// Bridge native ETH on Ethereum to USDC on Base
+// Bridge USD₮ from Ethereum to Arbitrum (REAL FUNDS)
 const result = await zerion.swidge({
-  fromToken: 'native', // or 0xeeee...eeee, or the Zerion fungible id 'eth'
-  toToken: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', // USDC address on the destination chain (or its Zerion fungible id)
-  toChain: 'base', // Zerion chain id or EIP-155 chain id (8453)
-  fromTokenAmount: 10n ** 17n // 0.1 ETH
+  fromToken: USDT,
+  toToken: '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9', // USD₮0 on Arbitrum (address or Zerion fungible id)
+  toChain: 'arbitrum', // Zerion chain id or EIP-155 chain id (42161)
+  fromTokenAmount: 10_000_000n // 10 USD₮
 })
 
 // Track it: same-chain swaps report 'completed' once mined; bridges report
@@ -105,6 +110,8 @@ const status = await zerion.getSwidgeStatus(result.id)
 ```
 
 ### ERC-4337 smart account
+
+ERC-4337 accounts need a bundler URL (and a paymaster URL for sponsored or token-paid gas) from a provider that supports the target chain. Without them the account cannot send or quote user operations.
 
 ```javascript
 import ZerionProtocol from 'wdk-protocol-swidge-zerion'
@@ -121,11 +128,11 @@ const zerion4337 = new ZerionProtocol(smart, {
   apiKey: 'YOUR_ZERION_API_KEY'
 })
 
-// Approvals are bundled with the swap in a single user operation
+// Approvals are bundled with the swap in a single user operation (REAL FUNDS)
 const result = await zerion4337.swidge({
-  fromToken: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', // USDC on Base
+  fromToken: '0xfde4c96c8593536e31f229ea8f37b2ada2699bb2', // USD₮ on Base
   toToken: 'native',
-  fromTokenAmount: 25_000_000n // 25 USDC
+  fromTokenAmount: 25_000_000n // 25 USD₮
 }, {
   paymasterToken: 'USDT' // optional: pay gas with a token
 })
@@ -138,6 +145,9 @@ const zerion = new ZerionProtocol(undefined, { apiKey: 'YOUR_ZERION_API_KEY' })
 
 const chains = await zerion.getSupportedChains()
 const tokens = await zerion.getSupportedTokens({ fromChain: 'ethereum', toChain: 'base' })
+
+// A chain Zerion does not support has no tokens
+await zerion.getSupportedTokens({ fromChain: 'unknown-chain' }) // []
 ```
 
 ### Classic swap / bridge interfaces
@@ -154,9 +164,9 @@ const swapResult = await zerion.swap({
 
 // BridgeProtocol interface
 const bridgeResult = await zerion.bridge({
-  token: 'eth',
+  token: '0xTokenAddress',
   targetChain: 'base',
-  amount: 10n ** 17n
+  amount: 1_000_000n
 })
 ```
 
@@ -224,14 +234,17 @@ Parameters:
 | WDK status | Emitted when | Notes |
 |------------|--------------|-------|
 | `pending` | The source transaction is known but not yet mined, **or** a cross-chain source transaction succeeded | Destination settlement is executed by the routed bridge provider (typically within the quote's `estimatedDuration`) and is not yet tracked by the Zerion API |
-| `completed` | A same-chain swap's transaction succeeded | |
-| `failed` | The source transaction reverted | |
+| `completed` | A same-chain swap's transaction succeeded (receipt status `1`) | |
+| `failed` | The source transaction reverted (receipt status `0`) | For ERC-4337 accounts, the user operation's own `success` flag decides, not the bundle transaction's status |
 | `action-required` | never | Approvals are executed by the module, no user action is pending |
 | `refund-pending`, `refunded` | never | Bridge refunds go to the sending wallet and are not exposed by the Zerion API yet |
-| `cancelled`, `expired` | never | Quotes are executed immediately; there is no order book |
+| `cancelled` | The source transaction was replaced by another transaction with the same nonce (a speed-up or a cancel in another wallet) | This hash will never execute. A speed-up executes the swap under a new hash, so check the account's latest transactions before you retry |
+| `expired` | never | Quotes are executed immediately; there is no order book |
 | `partial` | never | Routes fill atomically |
 
-Unknown or malformed ids throw `ValueError`; an id whose transaction does not exist throws `NoSuchElementError`.
+Any other receipt status reads as `pending`. ERC-4337 accounts read the user operation receipt (`getUserOperationReceipt`): its `success` is `true` for `completed` (or `pending` for a bridge), `false` for `failed`, and anything else reads as `pending`.
+
+Unknown or malformed ids throw `ValueError`; an id whose transaction does not exist throws `NoSuchElementError`. Right after `swidge` returns, the RPC node may not know the transaction yet, so retry `NoSuchElementError` for a few seconds before you treat the id as unknown.
 
 Status lookups need an RPC that answers `eth_getTransactionReceipt` for any hash. Some free public endpoints (for example publicnode without a personal token) reject lookups of hashes they do not know yet as "archive requests"; `getSwidgeStatus` reports that as `ProviderError` (`reason: 'RECEIPT_LOOKUP_FAILED'`), while approval polling inside `swidge()` keeps retrying such failures until `approvalTimeoutMs`.
 
@@ -246,39 +259,57 @@ Quotes and results carry an itemised `fees` array. Each Zerion fee block maps to
 | `bridge_fee` (routed bridge provider) | `protocol` | The fee's `fungible` | `included_in_rate` | summed into `fee` | `bridgeFee` |
 | — | `affiliate`, `other` | | | not emitted | not emitted |
 
-Fee amounts are in base units of `SwidgeFee.token`. Zero fees reported by the API without a denomination (e.g. a waived protocol fee) are omitted. `maxNetworkFeeBps` applies to the `network` fee, `maxProtocolFeeBps` to the sum of `protocol` fees, both expressed in basis points of the input amount's fiat value; a cap fails closed (`MaximumFeeExceededError`) when the quote lacks the fiat data needed to verify it.
+Fee amounts are in base units of `SwidgeFee.token`. Zero fees reported by the API without a denomination (e.g. a waived protocol fee) are omitted.
+
+**Quotes apply no fee caps.** A quote exists to show the costs, so `quoteSwidge()` (and `quoteSwap()` / `quoteBridge()`) return them even when they exceed a configured cap. Only `swidge()` (and `swap()` / `bridge()`) enforce the caps. `maxNetworkFeeBps` applies to the `network` fee, `maxProtocolFeeBps` to the sum of `protocol` fees, both expressed in basis points of the input amount's fiat value; a cap fails closed (`MaximumFeeExceededError`) when the quote lacks the fiat data needed to verify it.
 
 #### Approvals
 
 When the input token is not yet approved, the approval transaction returned by the API is executed as part of `swidge()`:
 
 - **ERC-4337 accounts**: the approval is bundled atomically with the swap in a single user operation.
-- **Standard accounts**: the approval is sent first and awaited (`approvalPollIntervalMs` / `approvalTimeoutMs`), then the swap is sent. Both transactions are listed in the result's `transactions` array (`type: 'approval'` and `type: 'source'`), and the reported network fee is the sum of the wallet's fee quotes for the transactions that were sent (WDK's `sendTransaction` reports its pre-broadcast estimate).
+- **Standard accounts**: the approval is sent first and awaited (`approvalPollIntervalMs` / `approvalTimeoutMs`), then the swap is sent. If a step after the approval fails, the error carries `transactions` with the approval, so you can account for it before you retry. Both transactions are listed in the result's `transactions` array (`type: 'approval'` and `type: 'source'`), and the reported network fee is the sum of the wallet's fee quotes for the transactions that were sent (WDK's `sendTransaction` reports its pre-broadcast estimate).
 - API-provided swap and approval transactions are checked for the expected sender, source chain, token, spender, and amount before they are quoted or signed.
 
 ### Errors
 
 The module throws the standard WDK error types exported by `@tetherto/wdk-wallet/protocols`, plus two Zerion-specific subclasses:
 
-| Error | Extends | When |
-|-------|---------|------|
-| `ValueError` | `WdkError` | Invalid options: exact-output requests, non-positive or unsafe amounts, invalid slippage, unknown chains, a distinct `refundAddress`, malformed swidge ids |
-| `InvalidTokenError` | `WdkError` | A token is unknown to Zerion or has no implementation on the requested chain |
-| `ReadOnlyAccountRequiredError` / `AccountRequiredError` | `WdkError` | Quoting without an account / executing with a read-only account |
-| `ProviderRequiredError` | `WdkError` | The account is not connected to a provider |
-| `ZerionApiError` | `ProviderError` | The Zerion API cannot be reached, rejects the request, or returns an invalid payload (`code`, `status`, `details`) |
-| `ProviderError` | `WdkError` | The account's provider cannot report its network, a receipt or transaction lookup fails, wallet estimation or broadcasting fails, or a standard-account approval reverted or timed out (`reason`) |
-| `ZerionQuoteError` | `SwidgeError` | No executable route, or the quoted minimum output is below `minAmountOut` (`reason`, `code`, `hint`) |
-| `MaximumFeeExceededError` | `WdkError` | A configured fee cap is exceeded, or cannot be verified from the quote |
-| `NoSuchElementError` | `WdkError` | `getSwidgeStatus` finds no transaction for the id |
+| Error | Extends | When | What to do |
+|-------|---------|------|------------|
+| `ValueError` | `WdkError` | Invalid options: exact-output requests, non-positive or unsafe amounts, invalid slippage, unknown chains, a `refundAddress` that is not the account's own address, malformed swidge ids | Fix the input. Do not retry unchanged. |
+| `InvalidTokenError` | `WdkError` | A token is unknown to Zerion or has no implementation on the requested chain | Pick a token from `getSupportedTokens()` for that chain. |
+| `ReadOnlyAccountRequiredError` / `AccountRequiredError` | `WdkError` | Quoting without an account / executing with a read-only account | Create the protocol with a wallet account (a full account for `swidge()`). |
+| `ProviderRequiredError` | `WdkError` | The account is not connected to a provider | Configure the wallet account with an RPC provider. |
+| `ZerionApiError` | `ProviderError` | The Zerion API cannot be reached, rejects the request, or returns an invalid payload. `reason` is a `ProviderErrorReason` value where one exists (`NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL_SERVER_ERROR`); for other statuses (for example 400, 404, 429) and for an invalid payload (`invalid_response`) it is the Zerion error title. `code` always keeps the Zerion error title; also `status`, `details` | `UNAUTHORIZED` / `FORBIDDEN`: check the API key. `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `INTERNAL_SERVER_ERROR`, or `status` 429: retry later (the client already retried). Other reasons: report the `code`. |
+| `ProviderError` | `WdkError` | The account's provider cannot report its network, a receipt or transaction lookup fails, wallet estimation fails, a transaction is refused (`reason: 'SEND_FAILED'`), or a standard-account approval reverted or timed out (`APPROVAL_REVERTED`, `APPROVAL_TIMEOUT`) | Check the RPC provider and the account, then quote again. |
+| `ProviderError` with `reason: 'BROADCAST_OUTCOME_UNKNOWN'` | `WdkError` | The send failed in a way that does not prove the transaction was refused: for example an RPC timeout after `eth_sendRawTransaction`, or an "already known" / "nonce too low" answer, which a failover provider can get from a second RPC after the first one broadcast the transaction | **Do not retry at once.** Check the account's nonce and recent transactions (and `error.transactions`) to find out if the transaction was broadcast. |
+| `SwidgeError` with `reason: 'INSUFFICIENT_BALANCE'` | `WdkError` | The account cannot pay the network fee (ethers `INSUFFICIENT_FUNDS`, or AA50 from an ERC-4337 paymaster). `cause` holds the wallet error | Add native funds (or paymaster tokens) to the account, then quote again. |
+| `ZerionQuoteError` | `SwidgeError` | No executable route (`reason: 'NO_ROUTE_FOUND'`), not enough input or native balance for the route (`INSUFFICIENT_TOKEN_BALANCE` / `INSUFFICIENT_BALANCE`), or the quoted minimum output is below `minAmountOut` (`COULD_NOT_MET_THRESHOLD`). Also `code` and `hint` from Zerion | `NO_ROUTE_FOUND`: try another pair, amount or chain. Balance reasons: top up the account. `COULD_NOT_MET_THRESHOLD`: quote again or lower `minAmountOut`. |
+| `MaximumFeeExceededError` | `WdkError` | `swidge()` only: a configured fee cap is exceeded, or cannot be verified from the quote | Show the quoted fees to the user; raise the cap or try later. |
+| `NoSuchElementError` | `WdkError` | `getSwidgeStatus` finds no transaction for the id | Right after a send, retry for a few seconds. Otherwise check the id and that the account is on the source chain. |
 
-Through the legacy `swap()` / `bridge()` interfaces, a `ZerionQuoteError` surfaces as `SwapError` / `BridgeError` with the same `reason`.
+Errors thrown by `swidge()` after its first transaction was sent carry a `transactions` array (the same `SwidgeTransaction` shape as the result) with the transactions sent so far.
+
+`SwidgeErrorReason` has no value for a missing route yet, so the module uses the string `'NO_ROUTE_FOUND'` (exported as `NO_ROUTE_FOUND`).
+
+Through the legacy `swap()` / `bridge()` interfaces, a `SwidgeError` surfaces as `SwapError` / `BridgeError` with the same `reason`.
 
 ## 🌐 Supported Networks
 
 All EVM chains where Zerion supports trading (Ethereum, Base, Arbitrum, Optimism, Polygon, BNB Chain, Avalanche, and more — see `getSupportedChains()`), with bridging between them. Solana is currently supported as a bridge **destination**; Solana-native accounts are not yet supported as a source.
 
-**Testnets**: the Zerion swap API serves mainnets only and has no testnet mode. For integration testing, quote freely (quotes are read-only and never move funds) and execute small amounts on a low-fee chain such as Base.
+**Testnets**: the Zerion swap API serves mainnets only and has no testnet mode. For integration testing, quote freely (quotes are read-only and never move funds) and execute small amounts on a low-fee chain such as Base or Arbitrum.
+
+## ⚠️ Known limitations
+
+- **Solana is a destination only.** Solana-native accounts cannot be a source, and a Solana destination needs `recipient`.
+- **Exact input only.** The Zerion API has no exact-output mode, so `toTokenAmount` throws `ValueError`.
+- **Refunds go to the sender.** Zerion routes always refund the sending wallet; a different `refundAddress` throws `ValueError`.
+- **No destination tracking for bridges.** `getSwidgeStatus` reads the source transaction. A bridge stays `pending` after its source transaction succeeds, because the Zerion API does not track the destination yet.
+- **Quotes apply no fee caps.** Only `swidge()` enforces `maxNetworkFeeBps` and `maxProtocolFeeBps`.
+- **Live test coverage.** The live suite quotes on Ethereum, Base, Arbitrum, Optimism, BNB Chain and Avalanche. The other networks in `getSupportedChains()` have no live quote test: each one needs a funded sender and a working public RPC. Polygon is excluded because ethers reads Polygon fees from the Polygon gas station, which blocks automated requests.
+
 
 ## 🔒 Security Considerations
 
@@ -310,16 +341,41 @@ npm test
 # Lint code
 npm run lint
 
-# Build TypeScript definitions
-npm run build:types
+# Check the TypeScript declarations
+npm run test:types
 
 # Coverage report
 npm run test:coverage
 ```
 
+The declarations in `types/` are written by hand, not generated. Update them in the same change as the JSDoc they describe.
+
+### Live tests
+
+The live tests call the Zerion API and real networks, so `npm test` skips them. Set the variables in [`.env.example`](.env.example), then:
+
+```bash
+# Quotes on each covered network: read-only, nothing is signed.
+ZERION_API_KEY=... LIVE_QUOTE_ADDRESS=0x... npm run test:live
+```
+
+> **Real funds.** With `SEED=<test seed> LIVE_WRITE=1`, `npm run test:live` also runs the main flow through WDK Core (`registerWallet`, `registerProtocol`, `getSwidgeProtocol`, then `swidge`): a same-chain swap and a bridge on `LIVE_WRITE_CHAIN` (default `arbitrum`). It logs the network and the transaction hashes. Use a test wallet with small amounts only.
+
+### Packed module under Node and Bare
+
+```bash
+# Node, through the package's default entry
+ZERION_API_KEY=... LIVE_QUOTE_ADDRESS=0x... npm run test:packed
+
+# Bare 1.37 or newer, through the package's `bare` entry (the script installs bare into a temporary project)
+ZERION_API_KEY=... LIVE_QUOTE_ADDRESS=0x... npm run test:bare
+```
+
+Both scripts pack the module, install the tarball with `@tetherto/wdk` into a fresh project, check that only one copy of `@tetherto/wdk-wallet` serves both, and run [`tests/packed/main-flow.js`](tests/packed/main-flow.js): WDK Core registration, `getSwidgeProtocol` and a quote. With `SEED` and `LIVE_WRITE=1` they also execute a swap with **real funds**.
+
 ### Example
 
-[`examples/quote.js`](examples/quote.js) quotes a same-chain swap and a cross-chain bridge as a read-only wallet:
+[`examples/quote.js`](examples/quote.js) quotes a same-chain swap and a cross-chain bridge as a read-only wallet. It signs nothing:
 
 ```bash
 ZERION_API_KEY=... node examples/quote.js
@@ -327,20 +383,22 @@ ZERION_API_KEY=... node examples/quote.js
 
 ### Interactive demo
 
-Copy `.env.example` to `.env` and fill in `ZERION_API_KEY` (the file is gitignored), then:
+Copy `.env.example` to `.env` and fill in `ZERION_API_KEY` (the file is gitignored). `RPC_<CHAIN>` variables (for example `RPC_BASE`) override the demo's default RPCs. Then:
 
 ```bash
 # Read-only quote as any wallet — no keys, nothing signed.
 # --sell/--buy accept symbols (eth, weth, usdc, usdt, usdt0, dai, wbtc),
 # token addresses, or Zerion fungible ids; --wallet accepts ENS names.
-npm run demo -- quote --wallet vitalik.eth --sell eth --buy usdc --amount 0.1 --chain ethereum
+npm run demo -- quote --wallet vitalik.eth --sell eth --buy usdt --amount 0.1 --chain ethereum
 
 # Cross-chain bridge quote
-npm run demo -- quote --sell eth --buy usdc --amount 0.1 --chain ethereum --to-chain base
+npm run demo -- quote --sell usdt --buy usdt0 --amount 10 --chain ethereum --to-chain arbitrum
+```
 
-# Execute for real from a TEST wallet: add SEED=<bip39 phrase> to .env.
-# Shows the quote first and asks you to type 'swap' before broadcasting.
-npm run demo -- execute --sell native --buy usdc --amount 0.01 --chain base
+> **Real funds.** `demo -- execute` signs and broadcasts a real mainnet transaction. Add `SEED=<bip39 phrase>` of a TEST wallet with small amounts to `.env`. The demo shows the quote first and asks you to type `swap` before it broadcasts.
+
+```bash
+npm run demo -- execute --sell native --buy usdt --amount 0.01 --chain base
 
 # Track an executed swidge
 npm run demo -- status <swidge-id> --chain base

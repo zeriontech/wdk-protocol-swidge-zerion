@@ -26,8 +26,8 @@ jobs:
       - name: Run tests
         run: npm test -- --runInBand
 
-      - name: Build and verify TypeScript declarations
-        run: npm run build:types
+      - name: Verify the TypeScript declarations
+        run: npm run test:types
 
   publish:
     needs: test
@@ -46,9 +46,6 @@ jobs:
 
       - name: Install dependencies
         run: npm clean-install
-
-      - name: Build TypeScript declarations
-        run: npm run build:types
 
       - name: Publish to npm
         run: npm publish
