@@ -381,6 +381,15 @@ describe('ZerionProtocol', () => {
         expect(result.fees).toEqual([DUMMY_NETWORK_FEE])
       })
 
+      test('should apply no fee caps to quotes', async () => {
+        protocol = createProtocol(account, { maxNetworkFeeBps: 0, maxProtocolFeeBps: 0 })
+
+        const quote = await protocol.quoteSwidge(sameChainOptions)
+
+        expect(quote.fees).toEqual([DUMMY_NETWORK_FEE, DUMMY_PROTOCOL_FEE])
+        await expect(protocol.swidge(sameChainOptions)).rejects.toThrow(MaximumFeeExceededError)
+      })
+
       test('should keep a zero fee that carries a denomination', async () => {
         const quote = makeQuote()
         quote.attributes.protocol_fee.amount = { quantity: '0', usd_value: 0 }
@@ -548,7 +557,8 @@ describe('ZerionProtocol', () => {
 
         expect(error).toBeInstanceOf(ZerionApiError)
         expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('unauthenticated')
+        expect(error.reason).toBe('UNAUTHORIZED')
+        expect(error.code).toBe('unauthenticated')
         expect(error.status).toBe(401)
       })
 
@@ -559,7 +569,7 @@ describe('ZerionProtocol', () => {
 
         expect(error).toBeInstanceOf(ZerionQuoteError)
         expect(error).toBeInstanceOf(SwidgeError)
-        expect(error.reason).toBe(SwidgeErrorReason.ROUTE_NOT_SUPPORTED)
+        expect(error.reason).toBe('NO_ROUTE_FOUND')
       })
 
       test('should map the api quote error to a swidge error reason', async () => {
@@ -786,14 +796,121 @@ describe('ZerionProtocol', () => {
         expect(account.sendTransaction).not.toHaveBeenCalled()
       })
 
-      test('should wrap wallet broadcast failures as provider errors', async () => {
-        account.sendTransaction.mockRejectedValue(new Error('nonce too low'))
+      test('should wrap a rejected broadcast as a send failure', async () => {
+        account.sendTransaction.mockRejectedValue(Object.assign(new Error('execution reverted'), { code: 'CALL_EXCEPTION' }))
 
         const error = await rejectionOf(protocol.swidge(sameChainOptions))
 
         expect(error).toBeInstanceOf(ProviderError)
         expect(error.reason).toBe('SEND_FAILED')
-        expect(error.message).toContain('nonce too low')
+        expect(error.message).toContain('execution reverted')
+        expect(error.transactions).toEqual([])
+      })
+
+      test('should treat a json-rpc refusal as a send failure', async () => {
+        account.sendTransaction.mockRejectedValue(Object.assign(new Error('could not coalesce error'), { code: 'UNKNOWN_ERROR', error: { code: -32000, message: 'intrinsic gas too low' } }))
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error.reason).toBe('SEND_FAILED')
+      })
+
+      // A failover provider retries a send on another rpc: these answers mean the
+      // first rpc may already have broadcast the transaction.
+      test.each([
+        ['already known', Object.assign(new Error('could not coalesce error'), { code: 'UNKNOWN_ERROR', error: { code: -32000, message: 'already known' } })],
+        ['known transaction', Object.assign(new Error('could not coalesce error'), { code: 'UNKNOWN_ERROR', error: { code: -32000, message: 'known transaction: 0xabc' } })],
+        ['nonce too low', Object.assign(new Error('nonce has already been used'), { code: 'NONCE_EXPIRED' })],
+        ['replacement underpriced', Object.assign(new Error('replacement fee too low'), { code: 'REPLACEMENT_UNDERPRICED' })]
+      ])('should report an unknown broadcast outcome when the rpc answers %s', async (_, failure) => {
+        account.sendTransaction.mockRejectedValue(failure)
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error.reason).toBe('BROADCAST_OUTCOME_UNKNOWN')
+      })
+
+      test.each([
+        ['a timeout', Object.assign(new Error('timeout'), { code: 'TIMEOUT' })],
+        ['a network failure', Object.assign(new Error('fetch failed'), { code: 'NETWORK_ERROR' })],
+        ['an unclassified error', new Error('socket hang up')]
+      ])('should report an unknown broadcast outcome after %s', async (_, failure) => {
+        account.sendTransaction.mockRejectedValue(failure)
+
+        const unknown = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(unknown).toBeInstanceOf(ProviderError)
+        expect(unknown.reason).toBe('BROADCAST_OUTCOME_UNKNOWN')
+        expect(unknown.cause).toBe(failure)
+        expect(unknown.transactions).toEqual([])
+      })
+
+      test('should map insufficient funds to a swidge error', async () => {
+        const failure = Object.assign(new Error('insufficient funds for intrinsic transaction cost'), { code: 'INSUFFICIENT_FUNDS' })
+        account.sendTransaction.mockRejectedValue(failure)
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error).toBeInstanceOf(SwidgeError)
+        expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_BALANCE)
+        expect(error.cause).toBe(failure)
+      })
+
+      test('should map insufficient funds reported by the fee quote to a swidge error', async () => {
+        const failure = Object.assign(new Error('insufficient funds'), { code: 'INSUFFICIENT_FUNDS' })
+        account.quoteSendTransaction.mockRejectedValue(failure)
+
+        const quoteError = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
+        const swidgeError = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        for (const error of [quoteError, swidgeError]) {
+          expect(error).toBeInstanceOf(SwidgeError)
+          expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_BALANCE)
+        }
+      })
+
+      test('should wrap a typed wallet error outside the contract', async () => {
+        const failure = new DummyNestedNoSuchElementError('unexpected')
+        account.quoteSendTransaction.mockRejectedValue(failure)
+
+        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
+
+        expect(error).toBeInstanceOf(ProviderError)
+        expect(error.reason).toBe('ESTIMATION_FAILED')
+        expect(error.cause).toBe(failure)
+      })
+
+      test('should pass through a declared wallet error from the fee quote', async () => {
+        const nested = new DummyNestedProviderRequiredError('The wallet must be connected to a provider.')
+        account.quoteSendTransaction.mockRejectedValue(nested)
+
+        await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toBe(nested)
+      })
+
+      test('should attach the confirmed approval when the swap send fails', async () => {
+        quotesResponse = { data: [makeQuote({ approve: true })] }
+        account.sendTransaction
+          .mockResolvedValueOnce({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
+          .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'TIMEOUT' }))
+        getTransactionReceiptMock.mockResolvedValue({ status: 1 })
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error.reason).toBe('BROADCAST_OUTCOME_UNKNOWN')
+        expect(error.transactions).toEqual([{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }])
+      })
+
+      test('should attach the approval when it reverts', async () => {
+        quotesResponse = { data: [makeQuote({ approve: true })] }
+        account.sendTransaction.mockResolvedValue({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
+        getTransactionReceiptMock.mockResolvedValue({ status: 0 })
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error).toBeInstanceOf(ProviderError)
+        expect(error.reason).toBe('APPROVAL_REVERTED')
+        expect(error.transactions).toEqual([{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }])
+        expect(account.sendTransaction).toHaveBeenCalledTimes(1)
       })
 
       test('should pass through typed wallet errors when broadcasting', async () => {
@@ -830,6 +947,7 @@ describe('ZerionProtocol', () => {
 
         expect(error).toBeInstanceOf(ProviderError)
         expect(error.reason).toBe('APPROVAL_TIMEOUT')
+        expect(error.transactions).toEqual([{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }])
         expect(error.message).toContain('rpc down')
         expect(error.cause.message).toBe('rpc down')
         expect(account.sendTransaction).toHaveBeenCalledTimes(1)
@@ -843,6 +961,30 @@ describe('ZerionProtocol', () => {
 
         await expect(protocol.swidge(sameChainOptions)).rejects.toBe(nested)
         expect(getTransactionReceiptMock).toHaveBeenCalledTimes(1)
+      })
+
+      test('should throw ProviderRequiredError from quoteSwidge and swidge when the account has no provider', async () => {
+        const unconnected = new WalletAccountEvm(DUMMY_SEED, "0'/0/0", {})
+        unconnected.getAddress = jest.fn().mockResolvedValue(DUMMY_USER_ADDRESS)
+        unconnected.quoteSendTransaction = jest.fn()
+        unconnected.sendTransaction = jest.fn()
+
+        const unconnectedProtocol = createProtocol(unconnected)
+
+        await expect(unconnectedProtocol.quoteSwidge(sameChainOptions)).rejects.toThrow(ProviderRequiredError)
+        await expect(unconnectedProtocol.swidge(sameChainOptions)).rejects.toThrow(ProviderRequiredError)
+        expect(unconnected.sendTransaction).not.toHaveBeenCalled()
+      })
+
+      test('should throw InvalidTokenError from swidge for an unknown token', async () => {
+        const error = await rejectionOf(protocol.swidge({ ...sameChainOptions, fromToken: DUMMY_UNKNOWN_TOKEN }))
+
+        expect(error).toBeInstanceOf(InvalidTokenError)
+        expect(account.sendTransaction).not.toHaveBeenCalled()
+      })
+
+      test.each([null, 123, {}])('should throw ValueError for the non-string refundAddress %p', async (refundAddress) => {
+        await expect(protocol.swidge({ ...sameChainOptions, refundAddress })).rejects.toThrow(ValueError)
       })
 
       test('should throw if the account is read-only', async () => {
@@ -1016,6 +1158,47 @@ describe('ZerionProtocol', () => {
         await expect(protocol.getSwidgeStatus(DUMMY_SWAP_HASH)).rejects.toBe(nested)
       })
 
+      test.each([
+        [1, 'completed'],
+        [0, 'failed'],
+        [null, 'pending'],
+        [undefined, 'pending'],
+        [2, 'pending']
+      ])('should map the receipt status %s of a same-chain swap to %s', async (receiptStatus, status) => {
+        getTransactionReceiptMock.mockResolvedValue({ status: receiptStatus })
+
+        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        expect(result.status).toBe(status)
+      })
+
+      test('should report a replaced source transaction as cancelled', async () => {
+        getTransactionReceiptMock.mockResolvedValue(null)
+        getTransactionMock.mockResolvedValue({ hash: DUMMY_SWAP_HASH, finality: 'dropped', receipt: null })
+
+        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        expect(result.status).toBe('cancelled')
+      })
+
+      test('should report an unmined source transaction as pending', async () => {
+        getTransactionReceiptMock.mockResolvedValue(null)
+        getTransactionMock.mockResolvedValue({ hash: DUMMY_SWAP_HASH, finality: 'pending', receipt: null })
+
+        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        expect(result.status).toBe('pending')
+      })
+
+      test('should throw ProviderRequiredError when the account has no provider for status lookups', async () => {
+        const unconnected = new WalletAccountEvm(DUMMY_SEED, "0'/0/0", {})
+        unconnected.getTransactionReceipt = getTransactionReceiptMock
+
+        const error = await rejectionOf(createProtocol(unconnected).getSwidgeStatus(DUMMY_SWAP_HASH))
+
+        expect(error).toBeInstanceOf(ProviderRequiredError)
+      })
+
       test.each(['', 'not-a-hash', `ethereum:base:${DUMMY_SWAP_HASH}:extra`])('should reject the malformed id %s', async (id) => {
         await expect(protocol.getSwidgeStatus(id)).rejects.toThrow(ValueError)
       })
@@ -1118,7 +1301,7 @@ describe('ZerionProtocol', () => {
         const error = await rejectionOf(protocol.bridge({ token: DUMMY_BRIDGE_TOKEN_SOURCE, targetChain: 'base', amount: 10n ** 18n }))
 
         expect(error).toBeInstanceOf(BridgeError)
-        expect(error.reason).toBe(SwidgeErrorReason.ROUTE_NOT_SUPPORTED)
+        expect(error.reason).toBe('NO_ROUTE_FOUND')
         expect(error.cause).toBeInstanceOf(ZerionQuoteError)
       })
     })
@@ -1155,7 +1338,7 @@ describe('ZerionProtocol', () => {
         account.quoteSendTransaction.mockResolvedValue({ fee: 2n ** 1100n })
         protocol = createProtocol(account, { maxNetworkFeeBps: 1 })
 
-        await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toThrow('provider fee conversion data')
+        await expect(protocol.swidge(sameChainOptions)).rejects.toThrow('provider fee conversion data')
       })
 
       test('should treat oversized bigint fee caps as unlimited', async () => {
@@ -1203,7 +1386,7 @@ describe('ZerionProtocol', () => {
         quotesResponse = { data: [quote] }
         protocol = createProtocol(account, { maxNetworkFeeBps: 1 })
 
-        await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toThrow('zero provider network-fee estimate')
+        await expect(protocol.swidge(sameChainOptions)).rejects.toThrow('zero provider network-fee estimate')
       })
 
       test('should accept a zero network fee when the wallet estimate is also zero', async () => {
@@ -1213,9 +1396,11 @@ describe('ZerionProtocol', () => {
         account.quoteSendTransaction.mockResolvedValue({ fee: 0n })
         protocol = createProtocol(account, { maxNetworkFeeBps: 1 })
 
-        const result = await protocol.quoteSwidge(sameChainOptions)
+        const quoted = await protocol.quoteSwidge(sameChainOptions)
+        const result = await protocol.swidge(sameChainOptions)
 
-        expect(result.fees[0].amount).toBe(0n)
+        expect(quoted.fees[0].amount).toBe(0n)
+        expect(result.hash).toBe(DUMMY_SWAP_HASH)
       })
 
       test('should fail closed when the reported network fee amount is invalid', async () => {
@@ -1224,7 +1409,7 @@ describe('ZerionProtocol', () => {
         quotesResponse = { data: [quote] }
         protocol = createProtocol(account, { maxNetworkFeeBps: 1 })
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
 
         expect(error).toBeInstanceOf(MaximumFeeExceededError)
         expect(error.message).toContain('network-fee amount is invalid')
@@ -1235,7 +1420,7 @@ describe('ZerionProtocol', () => {
         quotesResponse = { data: [makeQuote({ bridgeFee: true, outputChain: 'base' })] }
         protocol = createProtocol(account, { maxProtocolFeeBps: 100 })
 
-        const error = await rejectionOf(protocol.quoteSwidge({ ...sameChainOptions, toToken: 'token-out-id', toChain: 'base' }))
+        const error = await rejectionOf(protocol.swidge({ ...sameChainOptions, toToken: 'token-out-id', toChain: 'base' }))
 
         expect(error).toBeInstanceOf(MaximumFeeExceededError)
         expect(error.message).toContain('protocol and bridge fees')
@@ -1247,7 +1432,7 @@ describe('ZerionProtocol', () => {
         quotesResponse = { data: [quote] }
         protocol = createProtocol(account, { maxProtocolFeeBps: 10_000 })
 
-        await expect(protocol.quoteSwidge({ ...sameChainOptions, toToken: 'token-out-id', toChain: 'base' }))
+        await expect(protocol.swidge({ ...sameChainOptions, toToken: 'token-out-id', toChain: 'base' }))
           .rejects.toThrow('bridge fee has no valid USD value')
       })
     })
@@ -1323,13 +1508,48 @@ describe('ZerionProtocol', () => {
       expect(tokens.map(token => token.chain)).toEqual(['ethereum', 'ethereum'])
     })
 
-    test('should resolve status through the erc-4337 account', async () => {
-      getTransactionReceiptMock.mockResolvedValue({ status: 1 })
+    test.each([
+      [true, 'completed'],
+      [false, 'failed'],
+      [undefined, 'pending']
+    ])('should map the user operation success %s to %s', async (success, status) => {
+      account.getUserOperationReceipt = jest.fn().mockResolvedValue({ success })
 
       const result = await protocol.getSwidgeStatus(`ethereum:ethereum:${DUMMY_SWAP_HASH}`)
 
-      expect(account.getTransactionReceipt).toHaveBeenCalledWith(DUMMY_SWAP_HASH)
-      expect(result.status).toBe('completed')
+      expect(account.getUserOperationReceipt).toHaveBeenCalledWith(DUMMY_SWAP_HASH)
+      expect(getTransactionReceiptMock).not.toHaveBeenCalled()
+      expect(result.status).toBe(status)
+    })
+
+    test('should report a reverted user operation as failed even when the bundle succeeded', async () => {
+      getTransactionReceiptMock.mockResolvedValue({ status: 1 })
+      account.getUserOperationReceipt = jest.fn().mockResolvedValue({ success: false, receipt: { status: 1 } })
+
+      const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
+
+      expect(result.status).toBe('failed')
+    })
+
+    test('should report a bridge with a successful user operation as pending', async () => {
+      account.getUserOperationReceipt = jest.fn().mockResolvedValue({ success: true })
+
+      const result = await protocol.getSwidgeStatus(`ethereum:base:${DUMMY_SWAP_HASH}`)
+
+      expect(result.status).toBe('pending')
+    })
+
+    test('should map an AA50 paymaster failure to a swidge error', async () => {
+      const failure = new Error('Not enough funds on the safe account to repay the paymaster.')
+      failure.name = 'TransactionError'
+      failure.reason = 'INSUFFICIENT_BALANCE'
+      account.sendTransaction.mockRejectedValue(failure)
+
+      const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+      expect(error).toBeInstanceOf(SwidgeError)
+      expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_BALANCE)
+      expect(error.cause).toBe(failure)
     })
   })
 
@@ -1435,8 +1655,27 @@ describe('ZerionProtocol', () => {
       }
     })
 
-    test('should reject unknown chain filters', async () => {
-      await expect(protocol.getSupportedTokens({ fromChain: 'unknownchain' })).rejects.toThrow(ValueError)
+    test.each([
+      [{ fromChain: 'unknownchain' }],
+      [{ toChain: 999_999 }],
+      [{ fromChain: 'ethereum', toChain: 'unknownchain' }]
+    ])('should return no tokens for an unsupported chain %o', async (options) => {
+      await expect(protocol.getSupportedTokens(options)).resolves.toEqual([])
+    })
+
+    test('should throw ProviderError when the api fails to list tokens', async () => {
+      fetchMock.mockImplementation(async (url) => {
+        const parsed = new URL(url)
+
+        if (parsed.pathname === '/v1/chains/') return jsonResponse(chainsResponse)
+
+        return jsonResponse({ errors: [{ title: 'internal_error', detail: 'boom' }] }, 400)
+      })
+
+      const error = await rejectionOf(protocol.getSupportedTokens({ fromChain: 'ethereum' }))
+
+      expect(error).toBeInstanceOf(ProviderError)
+      expect(error).toBeInstanceOf(ZerionApiError)
     })
 
     test('should retry chain discovery after an api failure', async () => {

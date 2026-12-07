@@ -14,6 +14,7 @@
 
 'use strict'
 
+import { ProviderErrorReason } from '@tetherto/wdk-wallet'
 import { ValueError } from '@tetherto/wdk-wallet/protocols'
 
 import { ZerionApiError } from './errors.js'
@@ -236,9 +237,11 @@ export class ZerionApiClient {
     for (let attempt = 0; attempt <= this._maxRetries; attempt++) {
       const controller = new AbortController()
       let timer
+      let timedOut = false
 
       const timeout = new Promise((resolve, reject) => {
         timer = setTimeout(() => {
+          timedOut = true
           controller.abort()
 
           const error = new Error(`Request to '${path}' timed out after ${this._timeoutMs}ms.`)
@@ -264,7 +267,9 @@ export class ZerionApiClient {
 
         parsedError = await Promise.race([parseErrorBody(response), timeout])
       } catch (err) {
-        lastError = new ZerionApiError('network_error', `Request to '${path}' failed: ${err.message ?? err}.`, 0, { url })
+        const reason = timedOut ? ProviderErrorReason.REQUEST_TIMEOUT : ProviderErrorReason.NETWORK_ERROR
+
+        lastError = new ZerionApiError(reason, `Request to '${path}' failed: ${err?.message ?? err}.`, 0, { reason, url, cause: err })
       } finally {
         clearTimeout(timer)
       }

@@ -16,6 +16,7 @@
 
 import {
   SwidgeProtocol,
+  SwidgeError,
   SwidgeErrorReason,
   AccountRequiredError,
   InvalidTokenError,
@@ -198,10 +199,151 @@ function isWdkError (err) {
   return false
 }
 
-function toProviderError (err, message, reason) {
-  if (isWdkError(err)) return err
+// The errors each public method declares in the ISwidgeProtocol contract. Wallet
+// errors with these names (or subclasses of them) pass through unchanged.
+const QUOTE_ERRORS = new Set([
+  'ReadOnlyAccountRequiredError',
+  'ValueError',
+  'InvalidTokenError',
+  'ProviderRequiredError',
+  'ProviderError',
+  'SwidgeError'
+])
 
-  return new ProviderError(`${message}: ${err?.message ?? err}.`, { reason, cause: err })
+const SWIDGE_ERRORS = new Set([
+  'AccountRequiredError',
+  'DisposalError',
+  'ValueError',
+  'InvalidTokenError',
+  'ProviderRequiredError',
+  'ProviderError',
+  'SwidgeError',
+  'MaximumFeeExceededError'
+])
+
+const STATUS_ERRORS = new Set([
+  'ValueError',
+  'NoSuchElementError',
+  'ProviderRequiredError',
+  'ProviderError'
+])
+
+// Error codes that mean the node or bundler answered and refused the
+// transaction, so it was not broadcast. Any other failure of a send leaves the
+// outcome unknown: a timeout after eth_sendRawTransaction may have broadcast it.
+// NONCE_EXPIRED and REPLACEMENT_UNDERPRICED are not listed: with a failover
+// provider, a retry on a second rpc gets them when the first rpc already
+// broadcast the transaction.
+const REJECTED_SEND_CODES = new Set([
+  // ethers
+  'ACTION_REJECTED',
+  'CALL_EXCEPTION',
+  'INSUFFICIENT_FUNDS',
+  'INVALID_ARGUMENT',
+  'MISSING_ARGUMENT',
+  'NUMERIC_FAULT',
+  'UNEXPECTED_ARGUMENT',
+  'UNSUPPORTED_OPERATION',
+  'VALUE_MISMATCH',
+  // abstractionkit (bundler and paymaster validation)
+  'EXECUTION_REVERTED',
+  'EXPIRE_SHORTLY',
+  'INSUFFICIENT_STAKE',
+  'INVALID_FIELDS',
+  'INVALID_PARAMS',
+  'INVALID_REQUEST',
+  'INVALID_SIGNATURE',
+  'METHOD_NOT_FOUND',
+  'OPCODE_VALIDATION',
+  'PARSE_ERROR',
+  'PAYMASTER_DEPOSIT_TOO_LOW',
+  'PAYMASTER_ERROR',
+  'REPUTATION',
+  'SIMULATE_PAYMASTER_VALIDATION',
+  'SIMULATE_VALIDATION',
+  'UNSUPPORTED_SIGNATURE_AGGREGATOR'
+])
+
+function isDeclaredError (err, declared) {
+  if (isWdkError(err) && declared.has(err.name)) return true
+
+  for (let proto = Object.getPrototypeOf(err ?? {}); proto; proto = Object.getPrototypeOf(proto)) {
+    if (declared.has(proto.constructor?.name)) return true
+  }
+
+  return false
+}
+
+function * errorChain (err) {
+  for (let current = err, depth = 0; current && depth < 8; current = current.cause, depth++) {
+    yield current
+  }
+}
+
+// Insufficient native funds: the erc-4337 account's TransactionError (AA50), or
+// the ethers INSUFFICIENT_FUNDS error of a standard account.
+function isInsufficientFunds (err) {
+  for (const current of errorChain(err)) {
+    if (current.name === 'TransactionError' && current.reason === 'INSUFFICIENT_BALANCE') return true
+    if (current.code === 'INSUFFICIENT_FUNDS') return true
+  }
+
+  return false
+}
+
+// Answers that a node gives when it already has the transaction (or one with
+// its nonce): the transaction may be live, so they never count as a refusal.
+const ALREADY_SEEN_PATTERN = /already known|known transaction|already imported|nonce too low|nonce has already been used|replacement transaction underpriced/i
+
+function isRejectedSend (err) {
+  for (const current of errorChain(err)) {
+    if (ALREADY_SEEN_PATTERN.test(`${current.message ?? ''} ${current.error?.message ?? ''}`)) return false
+  }
+
+  for (const current of errorChain(err)) {
+    if (REJECTED_SEND_CODES.has(current.code)) return true
+
+    // A JSON-RPC error response: the node answered and refused the transaction.
+    if (typeof current.error?.code === 'number') return true
+  }
+
+  return false
+}
+
+/**
+ * Maps a wallet or provider failure to the errors a method declares: insufficient
+ * funds become a SwidgeError, declared WDK errors pass through, the rest is wrapped
+ * in a ProviderError.
+ *
+ * @param {unknown} err - The original error.
+ * @param {Set<string>} declared - The error names the calling method declares.
+ * @param {string} message - The message prefix of the wrapping error.
+ * @param {string} reason - The reason of the wrapping error.
+ * @returns {Error} The error to throw.
+ */
+function toDeclaredError (err, declared, message, reason) {
+  if (declared.has('SwidgeError') && isInsufficientFunds(err)) {
+    return new SwidgeError(`The account does not have enough funds to cover the network fee: ${/** @type {*} */ (err)?.message ?? err}.`, {
+      reason: SwidgeErrorReason.INSUFFICIENT_BALANCE,
+      cause: err
+    })
+  }
+
+  if (isDeclaredError(err, declared)) return /** @type {Error} */ (err)
+
+  return new ProviderError(`${message}: ${/** @type {*} */ (err)?.message ?? err}.`, { reason, cause: err })
+}
+
+// Attaches the transactions sent so far to an error thrown while executing a
+// swidge, so callers can reconcile a partial execution.
+function withTransactions (err, transactions) {
+  if (err && typeof err === 'object') {
+    try {
+      err.transactions = [...transactions]
+    } catch {}
+  }
+
+  return err
 }
 
 async function mapWithConcurrency (items, limit, fn) {
@@ -279,8 +421,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * @throws {InvalidTokenError} If a token cannot be resolved on its chain.
    * @throws {ProviderRequiredError} If the account is not connected to a provider.
    * @throws {ProviderError} If the Zerion API or the account's provider fails.
-   * @throws {ZerionQuoteError} If no executable route is available.
-   * @throws {MaximumFeeExceededError} If a configured fee cap is exceeded or cannot be verified.
+   * @throws {SwidgeError} If no executable route is available ({@link ZerionQuoteError}), or the account cannot
+   *   cover the network fee (`reason: 'INSUFFICIENT_BALANCE'`).
    */
   async quoteSwidge (options) {
     const { request, context } = await this._buildQuoteRequest(options)
@@ -289,9 +431,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
 
     const quote = this._selectQuote(response?.data ?? [])
 
-    const prepared = await this._prepareQuote(quote, context)
-
-    this._enforceFeeCaps(quote.attributes, this._config, prepared.networkFee)
+    // Quotes apply no fee caps: they exist to show the costs. swidge() enforces them.
+    const prepared = await this._prepareQuote(quote, context, undefined, QUOTE_ERRORS)
 
     return prepared.mapped
   }
@@ -304,6 +445,11 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * single user operation, standard accounts send it first and wait for it to confirm.
    * Every transaction produced is listed in the result's `transactions` array.
    *
+   * Errors thrown once execution has started carry a `transactions` array with the transactions sent so far
+   * (for example a confirmed approval when the swap send fails). A `ProviderError` with reason
+   * `'BROADCAST_OUTCOME_UNKNOWN'` means the last transaction may have been broadcast: reconcile the account's
+   * state before retrying.
+   *
    * @param {ZerionSwidgeOptions} options - The swidge options.
    * @param {SwidgeProtocolConfig & Record<string, unknown>} [config] - Overrides for the fee caps, plus erc-4337
    *   execution options (e.g. paymaster configuration) forwarded to the account.
@@ -313,7 +459,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * @throws {InvalidTokenError} If a token cannot be resolved on its chain.
    * @throws {ProviderRequiredError} If the account is not connected to a provider.
    * @throws {ProviderError} If the Zerion API, the account's provider, or the approval transaction fails.
-   * @throws {ZerionQuoteError} If no executable route is available or the minimum output is not met.
+   * @throws {SwidgeError} If no executable route is available or the minimum output is not met
+   *   ({@link ZerionQuoteError}), or the account cannot cover the network fee (`reason: 'INSUFFICIENT_BALANCE'`).
    * @throws {MaximumFeeExceededError} If a configured fee cap is exceeded or cannot be verified.
    */
   async swidge (options, config = {}) {
@@ -328,7 +475,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
     const quote = this._selectQuote(response?.data ?? [])
 
     const attributes = quote.attributes
-    const prepared = await this._prepareQuote(quote, context, config)
+    const prepared = await this._prepareQuote(quote, context, config, SWIDGE_ERRORS)
     const { mapped, swapTx, approveTx } = prepared
 
     this._enforceFeeCaps(attributes, mergedConfig, prepared.networkFee)
@@ -359,32 +506,48 @@ export default class ZerionProtocol extends SwidgeProtocol {
       try {
         return await account.sendTransaction(...args)
       } catch (err) {
-        throw toProviderError(err, 'The wallet failed to send the transaction', 'SEND_FAILED')
+        // Typed wallet errors are raised before the broadcast.
+        if (!isWdkError(err) && !isInsufficientFunds(err) && !isRejectedSend(err)) {
+          throw new ProviderError(
+            `The outcome of the transaction broadcast is unknown, the transaction may have been sent: ${err?.message ?? err}.`,
+            { reason: 'BROADCAST_OUTCOME_UNKNOWN', cause: err }
+          )
+        }
+
+        throw toDeclaredError(err, SWIDGE_ERRORS, 'The wallet failed to send the transaction', 'SEND_FAILED')
       }
     }
 
-    if (isErc4337Account(account)) {
-      const calls = approveTx ? [approveTx, swapTx] : [swapTx]
-      const sent = await send(calls, config)
+    try {
+      if (isErc4337Account(account)) {
+        const calls = approveTx ? [approveTx, swapTx] : [swapTx]
+        const sent = await send(calls, config)
 
-      hash = sent.hash
-      recordFee(sent.fee)
+        hash = sent.hash
+        recordFee(sent.fee)
 
-      if (approveTx) transactions.push({ hash, chain, type: 'approval' })
-    } else {
-      if (approveTx) {
-        const approval = await send(approveTx)
+        if (approveTx) transactions.push({ hash, chain, type: 'approval' })
+      } else {
+        if (approveTx) {
+          const approval = await send(approveTx)
 
-        transactions.push({ hash: approval.hash, chain, type: 'approval' })
-        recordFee(approval.fee)
+          transactions.push({ hash: approval.hash, chain, type: 'approval' })
+          recordFee(approval.fee)
 
-        await this._waitForTransaction(approval.hash, mergedConfig)
+          try {
+            await this._waitForTransaction(approval.hash, mergedConfig)
+          } catch (err) {
+            throw toDeclaredError(err, SWIDGE_ERRORS, `The approval transaction ('${approval.hash}') could not be confirmed`, 'APPROVAL_LOOKUP_FAILED')
+          }
+        }
+
+        const sent = await send(swapTx)
+
+        hash = sent.hash
+        recordFee(sent.fee)
       }
-
-      const sent = await send(swapTx)
-
-      hash = sent.hash
-      recordFee(sent.fee)
+    } catch (err) {
+      throw withTransactions(err, transactions)
     }
 
     transactions.push({ hash, chain, type: 'source' })
@@ -463,15 +626,20 @@ export default class ZerionProtocol extends SwidgeProtocol {
     /** @type {SwidgeTransaction[]} */
     const transactions = [{ hash, chain: accountChain.id, type: 'source' }]
 
-    // Erc-4337 accounts translate their user-operation hash to the eventual
-    // transaction hash here; standard accounts perform a normal receipt lookup.
-    /** @type {{ status?: number } | null | undefined} */
+    const erc4337 = isErc4337Account(account)
+
+    // Erc-4337 accounts read the user operation's own receipt: the bundle
+    // transaction succeeds even when the user operation reverts. Standard
+    // accounts perform a normal receipt lookup.
+    /** @type {{ status?: number | null, success?: boolean } | null | undefined} */
     let receipt
 
     try {
-      receipt = await account.getTransactionReceipt(hash)
+      receipt = erc4337
+        ? await account.getUserOperationReceipt(hash)
+        : await account.getTransactionReceipt(hash)
     } catch (err) {
-      throw toProviderError(err, `The receipt of transaction ('${hash}') could not be fetched`, 'RECEIPT_LOOKUP_FAILED')
+      throw toDeclaredError(err, STATUS_ERRORS, `The receipt of transaction ('${hash}') could not be fetched`, 'RECEIPT_LOOKUP_FAILED')
     }
 
     if (!receipt) {
@@ -486,18 +654,27 @@ export default class ZerionProtocol extends SwidgeProtocol {
             throw new NoSuchElementError(`No swidge found for id ('${id}').`, { cause: err })
           }
 
-          throw toProviderError(err, `The transaction ('${hash}') could not be fetched`, 'RECEIPT_LOOKUP_FAILED')
+          throw toDeclaredError(err, STATUS_ERRORS, `The transaction ('${hash}') could not be fetched`, 'RECEIPT_LOOKUP_FAILED')
         }
 
         if (!transaction) {
           throw new NoSuchElementError(`No swidge found for id ('${id}').`)
         }
+
+        // Another transaction with the same nonce was mined instead (a speed-up
+        // or a cancel), so this source transaction will never execute.
+        if (transaction.finality === 'dropped') return { status: 'cancelled', transactions }
       }
 
       return { status: 'pending', transactions }
     }
 
-    if (receipt.status === 0) return { status: 'failed', transactions }
+    const succeeded = erc4337 ? receipt.success === true : receipt.status === 1
+    const reverted = erc4337 ? receipt.success === false : receipt.status === 0
+
+    if (reverted) return { status: 'failed', transactions }
+
+    if (!succeeded) return { status: 'pending', transactions }
 
     return {
       status: toChain.id === accountChain.id ? 'completed' : 'pending',
@@ -541,25 +718,35 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * token-picker is queried for each side of the route. For single-chain
    * discovery, the top fungibles by market cap deployed on the chain are returned.
    *
+   * Without chain filters, the account's chain is used, or Ethereum when the protocol has no connected account.
+   * A chain that Zerion does not support has no supported tokens, so the method returns an empty array.
+   *
    * @param {ZerionSwidgeSupportedTokensOptions} [options] - Optional source/destination chain filters.
    * @returns {Promise<ZerionSwidgeSupportedToken[]>} The supported tokens.
-   * @throws {ValueError} If a chain filter cannot be resolved.
-   * @throws {ProviderRequiredError} If no chain filter is given and the account is not connected to a provider.
    * @throws {ProviderError} If the Zerion API fails to return the tokens.
    */
   async getSupportedTokens (options = {}) {
-    let fromChain = options.fromChain !== undefined
-      ? await this._normalizeChain(options.fromChain)
-      : undefined
+    let fromChain, toChain
 
-    const toChain = options.toChain !== undefined
-      ? await this._normalizeChain(options.toChain)
-      : undefined
+    try {
+      fromChain = options.fromChain !== undefined
+        ? await this._normalizeChain(options.fromChain)
+        : undefined
 
-    if (!fromChain && !toChain) {
-      fromChain = this._provider || /** @type {*} */ (this._account)?._config?.chainId !== undefined
-        ? await this._getAccountChain()
-        : await this._normalizeChain('ethereum')
+      toChain = options.toChain !== undefined
+        ? await this._normalizeChain(options.toChain)
+        : undefined
+
+      if (!fromChain && !toChain) {
+        fromChain = this._provider || /** @type {*} */ (this._account)?._config?.chainId !== undefined
+          ? await this._getAccountChain()
+          : await this._normalizeChain('ethereum')
+      }
+    } catch (err) {
+      // A chain Zerion does not support has no supported tokens.
+      if (err instanceof ValueError) return []
+
+      throw err
     }
 
     if (fromChain && toChain && fromChain.id !== toChain.id) {
@@ -843,7 +1030,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
 
     const from = await this._account.getAddress()
 
-    if (options.refundAddress !== undefined && options.refundAddress.toLowerCase() !== from.toLowerCase()) {
+    if (options.refundAddress !== undefined && (typeof options.refundAddress !== 'string' || options.refundAddress.toLowerCase() !== from.toLowerCase())) {
       throw new ValueError('Zerion routes always refund the sending wallet; a distinct refundAddress is not supported.')
     }
 
@@ -895,7 +1082,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
   }
 
   /** @private */
-  async _prepareQuote (quote, context, executionConfig) {
+  async _prepareQuote (quote, context, executionConfig, declared) {
     const attributes = quote.attributes
     const swapTx = this._validateEvmTransaction(attributes.transaction_swap?.evm, context, 'swap')
     const approveTx = attributes.transaction_approve?.evm
@@ -923,13 +1110,13 @@ export default class ZerionProtocol extends SwidgeProtocol {
     if (!erc4337 && approveTx) {
       // The swap cannot be simulated before the approval is on-chain, so the
       // wallet quotes the approval and Zerion's own estimate covers the swap.
-      const approvalFee = await this._quoteWithWallet(approveTx, executionConfig)
+      const approvalFee = await this._quoteWithWallet(approveTx, executionConfig, declared)
 
       networkFeeAmount = approvalFee + (apiQuantity !== undefined ? toBaseUnits(apiQuantity, networkFeeToken.decimals) : 0n)
     } else {
       const transactions = erc4337 ? (approveTx ? [approveTx, swapTx] : [swapTx]) : swapTx
 
-      networkFeeAmount = await this._quoteWithWallet(transactions, executionConfig)
+      networkFeeAmount = await this._quoteWithWallet(transactions, executionConfig, declared)
     }
 
     const networkFee = {
@@ -947,13 +1134,13 @@ export default class ZerionProtocol extends SwidgeProtocol {
   }
 
   /** @private */
-  async _quoteWithWallet (transactions, executionConfig) {
+  async _quoteWithWallet (transactions, executionConfig, declared) {
     let walletQuote
 
     try {
       walletQuote = await /** @type {*} */ (this._account).quoteSendTransaction(transactions, executionConfig)
     } catch (err) {
-      throw new ProviderError(`The wallet could not quote the executable transaction: ${err?.message ?? err}.`, { reason: 'ESTIMATION_FAILED', cause: err })
+      throw toDeclaredError(err, declared, 'The wallet could not quote the executable transaction', 'ESTIMATION_FAILED')
     }
 
     try {

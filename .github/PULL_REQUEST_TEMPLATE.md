@@ -17,5 +17,5 @@ Explain the problem this solves and link the related issue, if any.
 
 - [ ] `npm run lint`
 - [ ] `npm test`
-- [ ] `npm run build:types`
+- [ ] `npm run test:types` (update `types/` by hand with any JSDoc change)
 - [ ] Documentation and examples updated where needed
