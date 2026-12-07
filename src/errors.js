@@ -14,10 +14,20 @@
 
 'use strict'
 
+import { ProviderErrorReason } from '@tetherto/wdk-wallet'
 import { ProviderError, SwidgeError, SwidgeErrorReason } from '@tetherto/wdk-wallet/protocols'
 
 /**
+ * The swidge error reason used when Zerion returns no executable route. `SwidgeErrorReason`
+ * has no value for this case yet, so the module uses its own string.
+ *
+ * @type {'NO_ROUTE_FOUND'}
+ */
+export const NO_ROUTE_FOUND = 'NO_ROUTE_FOUND'
+
+/**
  * @typedef {Object} ZerionApiErrorDetails
+ * @property {string} [reason] - The provider error reason. Defaults to the reason mapped from the HTTP status.
  * @property {string} [url] - The request url that failed.
  * @property {*} [body] - The parsed error body returned by the Zerion API, when available.
  * @property {unknown} [cause] - The underlying error, when available.
@@ -25,11 +35,27 @@ import { ProviderError, SwidgeError, SwidgeErrorReason } from '@tetherto/wdk-wal
 
 /**
  * @typedef {Object} ZerionQuoteErrorDetails
- * @property {string} [reason] - The swidge error reason. Defaults to `ROUTE_NOT_SUPPORTED`.
+ * @property {string} [reason] - The swidge error reason. Defaults to `'NO_ROUTE_FOUND'`.
  * @property {string} [code] - The machine-readable error code reported by the Zerion API.
  * @property {string} [hint] - The suggested user action reported by the Zerion API.
  * @property {unknown} [cause] - The underlying error, when available.
  */
+
+/**
+ * Maps an HTTP status code to the matching WDK provider error reason.
+ *
+ * @param {number} status - The HTTP status code, or 0 when no response was received.
+ * @returns {string | undefined} The provider error reason, or undefined when no reason matches.
+ */
+export function toProviderErrorReason (status) {
+  if (status === 0) return ProviderErrorReason.NETWORK_ERROR
+  if (status === 401) return ProviderErrorReason.UNAUTHORIZED
+  if (status === 403) return ProviderErrorReason.FORBIDDEN
+  if (status === 408) return ProviderErrorReason.REQUEST_TIMEOUT
+  if (status >= 500) return ProviderErrorReason.INTERNAL_SERVER_ERROR
+
+  return undefined
+}
 
 /**
  * Error raised when the Zerion API cannot be reached, rejects a request, or returns a
@@ -40,13 +66,14 @@ export class ZerionApiError extends ProviderError {
   /**
    * Creates a new Zerion API error.
    *
-   * @param {string} code - Machine-readable error code: the API error title, `network_error`, or `invalid_response`.
+   * @param {string} code - Machine-readable error code: the API error title, `NETWORK_ERROR`, `REQUEST_TIMEOUT`,
+   *   or `invalid_response`.
    * @param {string} message - Human-readable error message.
    * @param {number} status - The HTTP status code returned by the Zerion API, or 0 when no response was received.
    * @param {ZerionApiErrorDetails} [details] - Additional request context.
    */
   constructor (code, message, status, details = {}) {
-    super(message, { reason: code, cause: details.cause })
+    super(message, { reason: details.reason ?? toProviderErrorReason(status) ?? code, cause: details.cause })
 
     this.name = 'ZerionApiError'
 
@@ -86,7 +113,7 @@ export class ZerionQuoteError extends SwidgeError {
    * @param {ZerionQuoteErrorDetails} [details] - The swidge error reason and the Zerion API error context.
    */
   constructor (message, details = {}) {
-    super(message, { reason: details.reason ?? SwidgeErrorReason.ROUTE_NOT_SUPPORTED, cause: details.cause })
+    super(message, { reason: details.reason ?? NO_ROUTE_FOUND, cause: details.cause })
 
     this.name = 'ZerionQuoteError'
 
@@ -119,6 +146,6 @@ export function toSwidgeErrorReason (code) {
     case 'not_enough_base_asset_balance':
       return SwidgeErrorReason.INSUFFICIENT_BALANCE
     default:
-      return SwidgeErrorReason.ROUTE_NOT_SUPPORTED
+      return NO_ROUTE_FOUND
   }
 }

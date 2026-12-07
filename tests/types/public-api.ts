@@ -4,9 +4,17 @@ import ZerionProtocol, {
   ZerionApiError,
   ZerionProtocol as NamedZerionProtocol,
   ZerionQuoteError,
+  NO_ROUTE_FOUND,
+  toProviderErrorReason,
   toSwidgeErrorReason,
+  type ZerionApiClientConfig,
   type ZerionProtocolConfig,
-  type ZerionSwidgeOptions
+  type ZerionSwidgeOptions,
+  type ZerionSwidgeStatusOptions,
+  type ZerionSwidgeStatusResult,
+  type ZerionSwidgeSupportedChain,
+  type ZerionSwidgeSupportedToken,
+  type ZerionSwidgeSupportedTokensOptions
 } from 'wdk-protocol-swidge-zerion'
 
 import { ProviderError, SwidgeError } from '@tetherto/wdk-wallet/protocols'
@@ -63,7 +71,27 @@ if (failure instanceof ZerionQuoteError) {
 }
 
 const reason: string = toSwidgeErrorReason('no_routes')
-const client = new ZerionApiClient({ apiKey: 'zk_test' })
+const noRoute: 'NO_ROUTE_FOUND' = NO_ROUTE_FOUND
+const providerReason: string | undefined = toProviderErrorReason(401)
+const clientConfig = { apiKey: 'zk_test', timeoutMs: 1_000 } satisfies ZerionApiClientConfig
+const client = new ZerionApiClient(clientConfig)
+
+const statusOptions = { fromChain: 'ethereum', toChain: 'base' } satisfies ZerionSwidgeStatusOptions
+const tokensOptions = { fromChain: 'ethereum' } satisfies ZerionSwidgeSupportedTokensOptions
+
+async function discovery (): Promise<void> {
+  const status: ZerionSwidgeStatusResult = await protocol.getSwidgeStatus('0x' + '00'.repeat(32), statusOptions)
+  const chains: ZerionSwidgeSupportedChain[] = await protocol.getSupportedChains()
+  const tokens: ZerionSwidgeSupportedToken[] = await protocol.getSupportedTokens(tokensOptions)
+
+  void status
+  void chains
+  void tokens
+}
+
+void discovery
+void noRoute
+void providerReason
 
 void protocol.quoteSwidge(options)
 void protocol.swidge(options, { maxNetworkFeeBps: config.maxNetworkFeeBps, paymasterToken: 'USDT' })

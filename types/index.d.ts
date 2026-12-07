@@ -13,7 +13,13 @@ export type SwidgeSupportedToken = import("@tetherto/wdk-wallet/protocols").Swid
 export type SwidgeSupportedTokensOptions = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedTokensOptions;
 export type ZerionProtocolConfig = import("./src/zerion-protocol.js").ZerionProtocolConfig;
 export type ZerionSwidgeOptions = import("./src/zerion-protocol.js").ZerionSwidgeOptions;
+export type ZerionSwidgeStatusOptions = import("./src/zerion-protocol.js").ZerionSwidgeStatusOptions;
+export type ZerionSwidgeStatusResult = import("./src/zerion-protocol.js").ZerionSwidgeStatusResult;
+export type ZerionSwidgeSupportedChain = import("./src/zerion-protocol.js").ZerionSwidgeSupportedChain;
+export type ZerionSwidgeSupportedToken = import("./src/zerion-protocol.js").ZerionSwidgeSupportedToken;
+export type ZerionSwidgeSupportedTokensOptions = import("./src/zerion-protocol.js").ZerionSwidgeSupportedTokensOptions;
+export type ZerionApiClientConfig = import("./src/zerion-api-client.js").ZerionApiClientConfig;
 export type ZerionApiErrorDetails = import("./src/errors.js").ZerionApiErrorDetails;
 export type ZerionQuoteErrorDetails = import("./src/errors.js").ZerionQuoteErrorDetails;
 export { default, default as ZerionProtocol } from "./src/zerion-protocol.js";
-export { ZerionApiError, ZerionQuoteError, toSwidgeErrorReason } from "./src/errors.js";
+export { ZerionApiError, ZerionQuoteError, NO_ROUTE_FOUND, toProviderErrorReason, toSwidgeErrorReason } from "./src/errors.js";
