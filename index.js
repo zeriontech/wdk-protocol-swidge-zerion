@@ -36,7 +36,19 @@
 
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeSupportedTokensOptions} SwidgeSupportedTokensOptions */
 
+/** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeStatus} SwidgeStatus */
+
+/** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeFeeType} SwidgeFeeType */
+
+/** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeCommonOptions} SwidgeCommonOptions */
+
+/** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeExactInOptions} SwidgeExactInOptions */
+
+/** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeExactOutOptions} SwidgeExactOutOptions */
+
 /** @typedef {import('./src/zerion-protocol.js').ZerionProtocolConfig} ZerionProtocolConfig */
+
+/** @typedef {import('./src/zerion-protocol.js').ZerionProtocolSpecificConfig} ZerionProtocolSpecificConfig */
 
 /** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeOptions} ZerionSwidgeOptions */
 
@@ -58,7 +70,23 @@
 
 export { default, default as ZerionProtocol } from './src/zerion-protocol.js'
 
-export { ISwidgeProtocol } from '@tetherto/wdk-wallet/protocols'
+export {
+  ISwidgeProtocol,
+  SwidgeProtocol,
+  SwidgeErrorReason,
+  AccountRequiredError,
+  ReadOnlyAccountRequiredError,
+  ValueError,
+  InvalidTokenError,
+  ProviderRequiredError,
+  ProviderError,
+  SwidgeError,
+  SwapError,
+  BridgeError,
+  MaximumFeeExceededError,
+  NoSuchElementError,
+  DisposalError
+} from '@tetherto/wdk-wallet/protocols'
 
 export { ZerionApiClient } from './src/zerion-api-client.js'
 

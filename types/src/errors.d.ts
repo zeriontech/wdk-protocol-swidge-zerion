@@ -13,12 +13,13 @@
  * @property {unknown} [cause] - The underlying error, when available.
  */
 /**
- * Maps an HTTP status code to the matching WDK provider error reason.
+ * Maps an HTTP status code to a provider error reason. A status that `ProviderErrorReason` has no value for
+ * maps to one of the module's own reasons: `'BAD_REQUEST'`, `'NOT_FOUND'`, `'RATE_LIMITED'` or `'INVALID_RESPONSE'`.
  *
  * @param {number} status - The HTTP status code, or 0 when no response was received.
- * @returns {string | undefined} The provider error reason, or undefined when no reason matches.
+ * @returns {string} The provider error reason.
  */
-export function toProviderErrorReason(status: number): string | undefined;
+export function toProviderErrorReason(status: number): string;
 /**
  * Maps a Zerion API quote error code to the closest WDK swidge error reason.
  *

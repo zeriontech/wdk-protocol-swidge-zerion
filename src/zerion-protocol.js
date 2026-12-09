@@ -46,6 +46,7 @@ import { ZerionApiError, ZerionQuoteError, toSwidgeErrorReason } from './errors.
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeSupportedChain} SwidgeSupportedChain */
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeSupportedToken} SwidgeSupportedToken */
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeSupportedTokensOptions} SwidgeSupportedTokensOptions */
+/** @typedef {import('@tetherto/wdk-wallet/protocols').DisposalError} DisposalError */
 
 /**
  * @typedef {Object} ZerionProtocolSpecificConfig
@@ -228,9 +229,10 @@ const STATUS_ERRORS = new Set([
   'ProviderError'
 ])
 
-// Error codes that mean the node or bundler answered and refused the
+// Error codes that mean the wallet, the node or the bundler refused the
 // transaction, so it was not broadcast. Any other failure of a send leaves the
-// outcome unknown: a timeout after eth_sendRawTransaction may have broadcast it.
+// outcome unknown: a timeout after eth_sendRawTransaction may have broadcast it,
+// and a json-rpc error that ethers cannot classify proves nothing.
 // NONCE_EXPIRED and REPLACEMENT_UNDERPRICED are not listed: with a failover
 // provider, a retry on a second rpc gets them when the first rpc already
 // broadcast the transaction.
@@ -295,16 +297,52 @@ function isInsufficientFunds (err) {
 // its nonce): the transaction may be live, so they never count as a refusal.
 const ALREADY_SEEN_PATTERN = /already known|known transaction|already imported|nonce too low|nonce has already been used|replacement transaction underpriced/i
 
-function isRejectedSend (err) {
+// The json-rpc methods that broadcast a transaction.
+const BROADCAST_METHODS = new Set(['eth_sendRawTransaction', 'eth_sendTransaction'])
+
+// The json-rpc methods that a wallet calls to prepare a transaction. A node's
+// answer to one of them comes before the broadcast.
+const PREPARATION_METHODS = new Set([
+  'eth_chainId',
+  'eth_estimateGas',
+  'eth_feeHistory',
+  'eth_gasPrice',
+  'eth_getBlockByNumber',
+  'eth_getTransactionCount',
+  'eth_maxPriorityFeePerGas'
+])
+
+// The json-rpc method that an ethers error answers, when ethers names it.
+function rpcMethodOf (err) {
+  return err.info?.payload?.method ?? err.payload?.method ?? err.operation
+}
+
+// Whether an ethers error is a node's answer to the broadcast call itself.
+// The INSUFFICIENT_FUNDS error of a broadcast names no method and carries no payload.
+function isBroadcastAnswer (err) {
+  if (BROADCAST_METHODS.has(rpcMethodOf(err))) return true
+
+  return err.code === 'INSUFFICIENT_FUNDS' && err.info?.payload === undefined
+}
+
+// Whether a failed send was refused before any broadcast. With `mayRetry`, the
+// account's provider can send a call again on another rpc: a refusal of the
+// broadcast call then proves nothing, because an earlier attempt may have
+// broadcast the transaction.
+function isRejectedSend (err, mayRetry) {
+  // Typed wallet errors are raised before the broadcast.
+  if (isWdkError(err)) return true
+
   for (const current of errorChain(err)) {
     if (ALREADY_SEEN_PATTERN.test(`${current.message ?? ''} ${current.error?.message ?? ''}`)) return false
   }
 
   for (const current of errorChain(err)) {
-    if (REJECTED_SEND_CODES.has(current.code)) return true
+    if (current.name === 'TransactionError' && current.reason === 'INSUFFICIENT_BALANCE') return true
 
-    // A JSON-RPC error response: the node answered and refused the transaction.
-    if (typeof current.error?.code === 'number') return true
+    if (PREPARATION_METHODS.has(rpcMethodOf(current))) return true
+
+    if (REJECTED_SEND_CODES.has(current.code)) return !(mayRetry && isBroadcastAnswer(current))
   }
 
   return false
@@ -370,6 +408,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * @overload
    * @param {undefined} [account] - The wallet account to use to interact with the protocol.
    * @param {ZerionProtocolConfig} [config] - The protocol configuration.
+   * @throws {ValueError} If the configuration has no API key and no custom client.
+   * @throws {ValueError} If no fetch implementation is available.
    */
 
   /**
@@ -378,6 +418,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * @overload
    * @param {IWalletAccountReadOnly} account - The wallet account to use to interact with the protocol.
    * @param {ZerionProtocolConfig} [config] - The protocol configuration.
+   * @throws {ValueError} If the configuration has no API key and no custom client.
+   * @throws {ValueError} If no fetch implementation is available.
    */
 
   /**
@@ -386,6 +428,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * @overload
    * @param {IWalletAccount} account - The wallet account to use to interact with the protocol.
    * @param {ZerionProtocolConfig} [config] - The protocol configuration.
+   * @throws {ValueError} If the configuration has no API key and no custom client.
+   * @throws {ValueError} If no fetch implementation is available.
    */
   constructor (account, config = /** @type {ZerionProtocolConfig} */ ({})) {
     super(account, config)
@@ -462,6 +506,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * @throws {SwidgeError} If no executable route is available or the minimum output is not met
    *   ({@link ZerionQuoteError}), or the account cannot cover the network fee (`reason: 'INSUFFICIENT_BALANCE'`).
    * @throws {MaximumFeeExceededError} If a configured fee cap is exceeded or cannot be verified.
+   * @throws {DisposalError} If the account has been disposed.
    */
   async swidge (options, config = {}) {
     this._assertWritableAccount()
@@ -478,7 +523,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
     const prepared = await this._prepareQuote(quote, context, config, SWIDGE_ERRORS)
     const { mapped, swapTx, approveTx } = prepared
 
-    this._enforceFeeCaps(attributes, mergedConfig, prepared.networkFee)
+    await this._enforceFeeCaps(attributes, mergedConfig, prepared.networkFee, context.inputChain)
 
     if (options.minAmountOut !== undefined && mapped.toTokenAmountMin < toBaseUnitAmount(options.minAmountOut, 'minAmountOut')) {
       throw new ZerionQuoteError(
@@ -502,12 +547,17 @@ export default class ZerionProtocol extends SwidgeProtocol {
       else networkFeePaid += BigInt(fee)
     }
 
+    // An account created with one rpc url sends each call once. Any other
+    // provider may send a call again on another rpc: a list of rpcs does, and a
+    // provider object (which a wallet manager also gives its accounts) does not
+    // show whether it does.
+    const mayRetry = typeof account.config?.provider !== 'string'
+
     const send = async (...args) => {
       try {
         return await account.sendTransaction(...args)
       } catch (err) {
-        // Typed wallet errors are raised before the broadcast.
-        if (!isWdkError(err) && !isInsufficientFunds(err) && !isRejectedSend(err)) {
+        if (!isRejectedSend(err, mayRetry)) {
           throw new ProviderError(
             `The outcome of the transaction broadcast is unknown, the transaction may have been sent: ${err?.message ?? err}.`,
             { reason: 'BROADCAST_OUTCOME_UNKNOWN', cause: err }
@@ -1119,11 +1169,15 @@ export default class ZerionProtocol extends SwidgeProtocol {
       networkFeeAmount = await this._quoteWithWallet(transactions, executionConfig, declared)
     }
 
-    const networkFee = {
-      amount: networkFeeAmount,
-      token: networkFeeToken,
-      apiQuantity
-    }
+    const paymasterToken = erc4337
+      ? await this._resolvePaymasterToken(executionConfig, context.inputChain)
+      : undefined
+
+    // With a token paymaster the wallet quotes the fee in the paymaster token,
+    // so Zerion's native-token estimate does not describe it.
+    const networkFee = paymasterToken
+      ? { amount: networkFeeAmount, token: paymasterToken, paidInPaymasterToken: true }
+      : { amount: networkFeeAmount, token: networkFeeToken, apiQuantity }
 
     return {
       mapped: await this._mapQuote(quote, context, networkFee),
@@ -1131,6 +1185,45 @@ export default class ZerionProtocol extends SwidgeProtocol {
       approveTx,
       networkFee
     }
+  }
+
+  /** @private */
+  async _resolvePaymasterToken (executionConfig, chain) {
+    const account = /** @type {*} */ (this._account)
+    const config = { ...account.config, ...executionConfig }
+
+    // The rule of the erc-4337 account: a token paymaster takes the fee unless
+    // the operation is sponsored or pays with native coins.
+    if (config.isSponsored || config.useNativeCoins) return undefined
+
+    const address = config.paymasterToken?.address
+
+    if (typeof address !== 'string' || address.length === 0) return undefined
+
+    try {
+      const token = await this._resolveToken(address, chain)
+
+      if (token.address?.toLowerCase() === address.toLowerCase()) return token
+    } catch (err) {
+      if (!(err instanceof InvalidTokenError)) throw err
+    }
+
+    // Zerion does not know the token on this chain: the fee keeps the address as its label.
+    return { fungibleId: address.toLowerCase(), symbol: '', decimals: undefined, address }
+  }
+
+  /** @private */
+  async _getUsdPrice (token, chain) {
+    let response
+
+    // Read on each call, not from the token cache: the price must be current.
+    try {
+      response = await this._client.getFungibleByImplementation(`${chain.id}:${token.address.toLowerCase()}`)
+    } catch (err) {
+      if (err?.status !== 404) throw err
+    }
+
+    return response?.data?.attributes?.market_data?.price
   }
 
   /** @private */
@@ -1317,7 +1410,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
   }
 
   /** @private */
-  _enforceFeeCaps (attributes, config, networkFee) {
+  async _enforceFeeCaps (attributes, config, networkFee, chain) {
     const { maxNetworkFeeBps, maxProtocolFeeBps } = config
 
     if (maxNetworkFeeBps === undefined && maxProtocolFeeBps === undefined) return
@@ -1334,7 +1427,27 @@ export default class ZerionProtocol extends SwidgeProtocol {
       throw new MaximumFeeExceededError('The configured fee cap cannot be verified because the quote has no valid input USD value.')
     }
 
-    if (networkCap !== undefined) {
+    if (networkCap !== undefined && networkFee?.paidInPaymasterToken) {
+      const { amount, token } = networkFee
+
+      let bps = 0
+
+      if (amount > 0n) {
+        const usdPrice = Number.isInteger(token.decimals)
+          ? await this._getUsdPrice(token, chain)
+          : undefined
+
+        if (typeof usdPrice !== 'number' || !Number.isFinite(usdPrice) || usdPrice <= 0) {
+          throw new MaximumFeeExceededError(`maxNetworkFeeBps cannot be verified because the paymaster token ('${token.address}') has no known decimals or USD price.`)
+        }
+
+        bps = (Number(fromBaseUnits(amount, token.decimals)) * usdPrice / inputUsd) * 10_000
+      }
+
+      if (bps > networkCap) {
+        throw new MaximumFeeExceededError(`The network fee (${bps.toFixed(1)} bps) exceeds maxNetworkFeeBps (${maxNetworkFeeBps}).`)
+      }
+    } else if (networkCap !== undefined) {
       const reportedNetworkUsd = attributes.network_fee?.amount?.usd_value
       const apiQuantity = networkFee?.apiQuantity
 

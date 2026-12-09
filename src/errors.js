@@ -42,10 +42,11 @@ export const NO_ROUTE_FOUND = 'NO_ROUTE_FOUND'
  */
 
 /**
- * Maps an HTTP status code to the matching WDK provider error reason.
+ * Maps an HTTP status code to a provider error reason. A status that `ProviderErrorReason` has no value for
+ * maps to one of the module's own reasons: `'BAD_REQUEST'`, `'NOT_FOUND'`, `'RATE_LIMITED'` or `'INVALID_RESPONSE'`.
  *
  * @param {number} status - The HTTP status code, or 0 when no response was received.
- * @returns {string | undefined} The provider error reason, or undefined when no reason matches.
+ * @returns {string} The provider error reason.
  */
 export function toProviderErrorReason (status) {
   if (status === 0) return ProviderErrorReason.NETWORK_ERROR
@@ -53,8 +54,11 @@ export function toProviderErrorReason (status) {
   if (status === 403) return ProviderErrorReason.FORBIDDEN
   if (status === 408) return ProviderErrorReason.REQUEST_TIMEOUT
   if (status >= 500) return ProviderErrorReason.INTERNAL_SERVER_ERROR
+  if (status === 404) return 'NOT_FOUND'
+  if (status === 429) return 'RATE_LIMITED'
+  if (status >= 400) return 'BAD_REQUEST'
 
-  return undefined
+  return 'INVALID_RESPONSE'
 }
 
 /**
@@ -73,7 +77,7 @@ export class ZerionApiError extends ProviderError {
    * @param {ZerionApiErrorDetails} [details] - Additional request context.
    */
   constructor (code, message, status, details = {}) {
-    super(message, { reason: details.reason ?? toProviderErrorReason(status) ?? code, cause: details.cause })
+    super(message, { reason: details.reason ?? toProviderErrorReason(status), cause: details.cause })
 
     this.name = 'ZerionApiError'
 

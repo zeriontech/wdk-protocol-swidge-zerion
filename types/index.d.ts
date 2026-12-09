@@ -1,4 +1,4 @@
-export { ISwidgeProtocol } from "@tetherto/wdk-wallet/protocols";
+export { ISwidgeProtocol, SwidgeProtocol, SwidgeErrorReason, AccountRequiredError, ReadOnlyAccountRequiredError, ValueError, InvalidTokenError, ProviderRequiredError, ProviderError, SwidgeError, SwapError, BridgeError, MaximumFeeExceededError, NoSuchElementError, DisposalError } from "@tetherto/wdk-wallet/protocols";
 export { ZerionApiClient } from "./src/zerion-api-client.js";
 export type SwidgeProtocolConfig = import("@tetherto/wdk-wallet/protocols").SwidgeProtocolConfig;
 export type SwidgeOptions = import("@tetherto/wdk-wallet/protocols").SwidgeOptions;
@@ -11,7 +11,13 @@ export type SwidgeStatusResult = import("@tetherto/wdk-wallet/protocols").Swidge
 export type SwidgeSupportedChain = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedChain;
 export type SwidgeSupportedToken = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedToken;
 export type SwidgeSupportedTokensOptions = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedTokensOptions;
+export type SwidgeStatus = import("@tetherto/wdk-wallet/protocols").SwidgeStatus;
+export type SwidgeFeeType = import("@tetherto/wdk-wallet/protocols").SwidgeFeeType;
+export type SwidgeCommonOptions = import("@tetherto/wdk-wallet/protocols").SwidgeCommonOptions;
+export type SwidgeExactInOptions = import("@tetherto/wdk-wallet/protocols").SwidgeExactInOptions;
+export type SwidgeExactOutOptions = import("@tetherto/wdk-wallet/protocols").SwidgeExactOutOptions;
 export type ZerionProtocolConfig = import("./src/zerion-protocol.js").ZerionProtocolConfig;
+export type ZerionProtocolSpecificConfig = import("./src/zerion-protocol.js").ZerionProtocolSpecificConfig;
 export type ZerionSwidgeOptions = import("./src/zerion-protocol.js").ZerionSwidgeOptions;
 export type ZerionSwidgeStatusOptions = import("./src/zerion-protocol.js").ZerionSwidgeStatusOptions;
 export type ZerionSwidgeStatusResult = import("./src/zerion-protocol.js").ZerionSwidgeStatusResult;

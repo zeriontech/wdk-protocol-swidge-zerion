@@ -1,6 +1,10 @@
 import { describe, expect, test } from '@jest/globals'
 
+import * as sdkExports from '@tetherto/wdk-wallet/protocols'
+
 import { ProviderError, SwidgeError, SwidgeErrorReason, ISwidgeProtocol as SdkSwidgeInterface } from '@tetherto/wdk-wallet/protocols'
+
+import * as moduleExports from '../index.js'
 
 import DefaultExport, {
   ISwidgeProtocol,
@@ -21,6 +25,25 @@ describe('module exports', () => {
 
   test('should re-export the swidge interface symbol from the wdk', () => {
     expect(ISwidgeProtocol).toBe(SdkSwidgeInterface)
+  })
+
+  test.each([
+    'SwidgeProtocol',
+    'SwidgeErrorReason',
+    'AccountRequiredError',
+    'ReadOnlyAccountRequiredError',
+    'ValueError',
+    'InvalidTokenError',
+    'ProviderRequiredError',
+    'ProviderError',
+    'SwidgeError',
+    'SwapError',
+    'BridgeError',
+    'MaximumFeeExceededError',
+    'NoSuchElementError',
+    'DisposalError'
+  ])('should re-export %s from the wdk', (name) => {
+    expect(moduleExports[name]).toBe(sdkExports[name])
   })
 
   test('should export the api client', () => {
@@ -97,8 +120,11 @@ describe('toProviderErrorReason', () => {
     [408, 'REQUEST_TIMEOUT'],
     [500, 'INTERNAL_SERVER_ERROR'],
     [502, 'INTERNAL_SERVER_ERROR'],
-    [400, undefined],
-    [429, undefined]
+    [400, 'BAD_REQUEST'],
+    [404, 'NOT_FOUND'],
+    [422, 'BAD_REQUEST'],
+    [429, 'RATE_LIMITED'],
+    [200, 'INVALID_RESPONSE']
   ])('should map HTTP %s to %s', (status, reason) => {
     expect(toProviderErrorReason(status)).toBe(reason)
   })

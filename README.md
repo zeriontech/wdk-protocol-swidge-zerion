@@ -121,7 +121,11 @@ const smart = new WalletAccountEvmErc4337(seed, "0'/0/0", {
   chainId: 8453,
   provider: 'https://mainnet.base.org',
   bundlerUrl: 'YOUR_BUNDLER_URL',
-  paymasterUrl: 'YOUR_PAYMASTER_URL'
+  safeModulesVersion: '0.3.0',
+  // Pay gas with a token: the network fee is then quoted, reported and capped in this token
+  paymasterUrl: 'YOUR_PAYMASTER_URL',
+  paymasterAddress: 'YOUR_PAYMASTER_ADDRESS',
+  paymasterToken: { address: '0xfde4c96c8593536e31f229ea8f37b2ada2699bb2' } // USD₮ on Base
 })
 
 const zerion4337 = new ZerionProtocol(smart, {
@@ -133,8 +137,6 @@ const result = await zerion4337.swidge({
   fromToken: '0xfde4c96c8593536e31f229ea8f37b2ada2699bb2', // USD₮ on Base
   toToken: 'native',
   fromTokenAmount: 25_000_000n // 25 USD₮
-}, {
-  paymasterToken: 'USDT' // optional: pay gas with a token
 })
 ```
 
@@ -254,7 +256,7 @@ Quotes and results carry an itemised `fees` array. Each Zerion fee block maps to
 
 | Zerion field | `SwidgeFee.type` | `SwidgeFee.token` | `included` | Legacy `swap`/`quoteSwap` | Legacy `bridge`/`quoteBridge` |
 |--------------|------------------|-------------------|------------|---------------------------|-------------------------------|
-| Wallet estimate (`account.quoteSendTransaction`); after execution, the wallet's fee quote for each transaction sent | `network` | Source-chain native token | `false` | summed into `fee` | `fee` |
+| Wallet estimate (`account.quoteSendTransaction`); after execution, the wallet's fee quote for each transaction sent | `network` | Source-chain native token. For an ERC-4337 account in token-paymaster mode: the paymaster token (its Zerion fungible id, or its address when Zerion does not know the token) | `false` | summed into `fee` | `fee` |
 | `protocol_fee` (Zerion) | `protocol` | The fee's `fungible` | `included_in_rate` | summed into `fee` | `bridgeFee` |
 | `bridge_fee` (routed bridge provider) | `protocol` | The fee's `fungible` | `included_in_rate` | summed into `fee` | `bridgeFee` |
 | — | `affiliate`, `other` | | | not emitted | not emitted |
@@ -273,7 +275,7 @@ When the input token is not yet approved, the approval transaction returned by t
 
 ### Errors
 
-The module throws the standard WDK error types exported by `@tetherto/wdk-wallet/protocols`, plus two Zerion-specific subclasses:
+The module throws the standard WDK error types exported by `@tetherto/wdk-wallet/protocols`, plus two Zerion-specific subclasses. The package re-exports the WDK error classes that its methods can throw, so all of them can be imported from `wdk-protocol-swidge-zerion`:
 
 | Error | Extends | When | What to do |
 |-------|---------|------|------------|
@@ -281,9 +283,9 @@ The module throws the standard WDK error types exported by `@tetherto/wdk-wallet
 | `InvalidTokenError` | `WdkError` | A token is unknown to Zerion or has no implementation on the requested chain | Pick a token from `getSupportedTokens()` for that chain. |
 | `ReadOnlyAccountRequiredError` / `AccountRequiredError` | `WdkError` | Quoting without an account / executing with a read-only account | Create the protocol with a wallet account (a full account for `swidge()`). |
 | `ProviderRequiredError` | `WdkError` | The account is not connected to a provider | Configure the wallet account with an RPC provider. |
-| `ZerionApiError` | `ProviderError` | The Zerion API cannot be reached, rejects the request, or returns an invalid payload. `reason` is a `ProviderErrorReason` value where one exists (`NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL_SERVER_ERROR`); for other statuses (for example 400, 404, 429) and for an invalid payload (`invalid_response`) it is the Zerion error title. `code` always keeps the Zerion error title; also `status`, `details` | `UNAUTHORIZED` / `FORBIDDEN`: check the API key. `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `INTERNAL_SERVER_ERROR`, or `status` 429: retry later (the client already retried). Other reasons: report the `code`. |
+| `ZerionApiError` | `ProviderError` | The Zerion API cannot be reached, rejects the request, or returns an invalid payload. `reason` is a `ProviderErrorReason` value where one exists (`NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL_SERVER_ERROR`); for the rest it is one of the module's own values: `NOT_FOUND` (404), `RATE_LIMITED` (429), `BAD_REQUEST` (any other 4xx) or `INVALID_RESPONSE` (an invalid payload). `code` always keeps the Zerion error title; also `status`, `details` | `UNAUTHORIZED` / `FORBIDDEN`: check the API key. `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `INTERNAL_SERVER_ERROR`, or `status` 429: retry later (the client already retried). Other reasons: report the `code`. |
 | `ProviderError` | `WdkError` | The account's provider cannot report its network, a receipt or transaction lookup fails, wallet estimation fails, a transaction is refused (`reason: 'SEND_FAILED'`), or a standard-account approval reverted or timed out (`APPROVAL_REVERTED`, `APPROVAL_TIMEOUT`) | Check the RPC provider and the account, then quote again. |
-| `ProviderError` with `reason: 'BROADCAST_OUTCOME_UNKNOWN'` | `WdkError` | The send failed in a way that does not prove the transaction was refused: for example an RPC timeout after `eth_sendRawTransaction`, or an "already known" / "nonce too low" answer, which a failover provider can get from a second RPC after the first one broadcast the transaction | **Do not retry at once.** Check the account's nonce and recent transactions (and `error.transactions`) to find out if the transaction was broadcast. |
+| `ProviderError` with `reason: 'BROADCAST_OUTCOME_UNKNOWN'` | `WdkError` | The send failed in a way that does not prove the transaction was refused: for example an RPC timeout after `eth_sendRawTransaction`, a JSON-RPC error that cannot be classified, or an "already known" / "nonce too low" answer. A refusal of the broadcast call itself (for example "insufficient funds" answered to `eth_sendRawTransaction`) also has this reason, unless the account was created directly with one RPC url. A provider with more than one RPC can send the call again after the first RPC broadcast the transaction, and an account that a wallet manager or WDK Core created does not show which provider it has. A refusal of a call that comes before the broadcast (for example the gas estimate) is never reported with this reason | **Do not retry at once.** Check the account's nonce and recent transactions (and `error.transactions`) to find out if the transaction was broadcast. |
 | `SwidgeError` with `reason: 'INSUFFICIENT_BALANCE'` | `WdkError` | The account cannot pay the network fee (ethers `INSUFFICIENT_FUNDS`, or AA50 from an ERC-4337 paymaster). `cause` holds the wallet error | Add native funds (or paymaster tokens) to the account, then quote again. |
 | `ZerionQuoteError` | `SwidgeError` | No executable route (`reason: 'NO_ROUTE_FOUND'`), not enough input or native balance for the route (`INSUFFICIENT_TOKEN_BALANCE` / `INSUFFICIENT_BALANCE`), or the quoted minimum output is below `minAmountOut` (`COULD_NOT_MET_THRESHOLD`). Also `code` and `hint` from Zerion | `NO_ROUTE_FOUND`: try another pair, amount or chain. Balance reasons: top up the account. `COULD_NOT_MET_THRESHOLD`: quote again or lower `minAmountOut`. |
 | `MaximumFeeExceededError` | `WdkError` | `swidge()` only: a configured fee cap is exceeded, or cannot be verified from the quote | Show the quoted fees to the user; raise the cap or try later. |
@@ -327,7 +329,7 @@ Vulnerabilities: please follow the process in [SECURITY.md](SECURITY.md) (privat
 - **API key**: treat your Zerion API key as a secret; do not ship it in client-side code you don't control
 - **Quote first**: call `quoteSwidge` before `swidge` and inspect amounts and fees
 - **Slippage**: set an explicit `slippage` or rely on Zerion's auto-slippage; `minAmountOut` adds a hard floor
-- **Fee caps**: use `maxNetworkFeeBps` / `maxProtocolFeeBps` to bound costs programmatically. Network fees come from `account.quoteSendTransaction()` for the exact wallet transaction; a configured cap fails closed if the provider omits the fiat data needed to verify it.
+- **Fee caps**: use `maxNetworkFeeBps` / `maxProtocolFeeBps` to bound costs programmatically. Network fees come from `account.quoteSendTransaction()` for the exact wallet transaction; a configured cap fails closed if the provider omits the fiat data needed to verify it. With an ERC-4337 token paymaster the fee is in the paymaster token: `maxNetworkFeeBps` then uses Zerion's price for that token, and fails closed when Zerion has no price for it.
 
 ## 🛠️ Development
 

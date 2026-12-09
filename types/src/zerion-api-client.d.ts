@@ -6,6 +6,8 @@ export class ZerionApiClient {
      * Creates a new Zerion API client.
      *
      * @param {ZerionApiClientConfig} config - The client configuration.
+     * @throws {ValueError} If the configuration has no API key.
+     * @throws {ValueError} If no fetch implementation is available.
      */
     constructor(config?: ZerionApiClientConfig);
     /** @private */
@@ -35,6 +37,7 @@ export class ZerionApiClient {
      * @param {number} [params.slippagePercent] - Maximum acceptable slippage in percent.
      * @param {string} [params.currency] - Currency for the fiat values in the response.
      * @returns {Promise<*>} The raw quotes response.
+     * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
      */
     getSwapQuotes(params: {
         from: string;
@@ -51,6 +54,7 @@ export class ZerionApiClient {
      * Returns the list of all chains supported by Zerion.
      *
      * @returns {Promise<*>} The raw chains response.
+     * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
      */
     getChains(): Promise<any>;
     /**
@@ -61,6 +65,7 @@ export class ZerionApiClient {
      * @param {string} [params.outputChainId] - The destination chain id.
      * @param {'input' | 'output' | 'both'} [params.direction] - Which side of the route to list fungibles for.
      * @returns {Promise<*>} The raw fungibles response.
+     * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
      */
     getSwapFungibles(params: {
         inputChainId?: string;
@@ -76,6 +81,7 @@ export class ZerionApiClient {
      * @param {string} [params.sort] - Sort order. Defaults to '-market_data.market_cap'.
      * @param {number} [params.pageSize] - Maximum number of fungibles to return (up to 100).
      * @returns {Promise<*>} The raw fungibles response.
+     * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
      */
     listFungibles(params: {
         implementationChainId?: string;
@@ -87,6 +93,7 @@ export class ZerionApiClient {
      *
      * @param {string} fungibleId - The fungible id.
      * @returns {Promise<*>} The raw fungible response.
+     * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
      */
     getFungible(fungibleId: string): Promise<any>;
     /**
@@ -95,6 +102,7 @@ export class ZerionApiClient {
      * @param {string} implementation - Implementation in the format `chain` or `chain:address`.
      *   When only the chain is provided, the chain's base (native) asset is returned.
      * @returns {Promise<*>} The raw fungible response.
+     * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
      */
     getFungibleByImplementation(implementation: string): Promise<any>;
     /** @private */

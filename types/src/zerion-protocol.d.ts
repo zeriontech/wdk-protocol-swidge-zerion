@@ -5,6 +5,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @overload
      * @param {undefined} [account] - The wallet account to use to interact with the protocol.
      * @param {ZerionProtocolConfig} [config] - The protocol configuration.
+     * @throws {ValueError} If the configuration has no API key and no custom client.
+     * @throws {ValueError} If no fetch implementation is available.
      */
     constructor(account?: undefined, config?: ZerionProtocolConfig);
     /**
@@ -13,6 +15,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @overload
      * @param {IWalletAccountReadOnly} account - The wallet account to use to interact with the protocol.
      * @param {ZerionProtocolConfig} [config] - The protocol configuration.
+     * @throws {ValueError} If the configuration has no API key and no custom client.
+     * @throws {ValueError} If no fetch implementation is available.
      */
     constructor(account: IWalletAccountReadOnly, config?: ZerionProtocolConfig);
     /**
@@ -21,6 +25,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @overload
      * @param {IWalletAccount} account - The wallet account to use to interact with the protocol.
      * @param {ZerionProtocolConfig} [config] - The protocol configuration.
+     * @throws {ValueError} If the configuration has no API key and no custom client.
+     * @throws {ValueError} If no fetch implementation is available.
      */
     constructor(account: IWalletAccount, config?: ZerionProtocolConfig);
     /** @private */
@@ -58,6 +64,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @throws {SwidgeError} If no executable route is available or the minimum output is not met
      *   ({@link ZerionQuoteError}), or the account cannot cover the network fee (`reason: 'INSUFFICIENT_BALANCE'`).
      * @throws {MaximumFeeExceededError} If a configured fee cap is exceeded or cannot be verified.
+     * @throws {DisposalError} If the account has been disposed.
      */
     swidge(options: ZerionSwidgeOptions, config?: SwidgeProtocolConfig & Record<string, unknown>): Promise<SwidgeResult>;
     /**
@@ -164,6 +171,7 @@ export type SwidgeStatusResult = import("@tetherto/wdk-wallet/protocols").Swidge
 export type SwidgeSupportedChain = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedChain;
 export type SwidgeSupportedToken = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedToken;
 export type SwidgeSupportedTokensOptions = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedTokensOptions;
+export type DisposalError = import("@tetherto/wdk-wallet/protocols").DisposalError;
 export type ZerionProtocolSpecificConfig = {
     /**
      * - The Zerion API key (from https://dashboard.zerion.io). Required unless a custom client is provided.

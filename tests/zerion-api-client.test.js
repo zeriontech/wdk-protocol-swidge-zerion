@@ -258,15 +258,15 @@ describe('ZerionApiClient requests', () => {
 
 describe('ZerionApiClient error reasons', () => {
   test.each([
-    [400, 'api_error'],
-    [401, ProviderErrorReason.UNAUTHORIZED],
-    [403, ProviderErrorReason.FORBIDDEN],
-    [404, 'not_found'],
-    [408, ProviderErrorReason.REQUEST_TIMEOUT],
-    [500, ProviderErrorReason.INTERNAL_SERVER_ERROR],
-    [503, ProviderErrorReason.INTERNAL_SERVER_ERROR]
-  ])('should map HTTP %s to the reason %s and keep the api title in code', async (status, reason) => {
-    const title = status === 404 ? 'not_found' : 'api_error'
+    [400, 'api_error', 'BAD_REQUEST'],
+    [401, 'api_error', ProviderErrorReason.UNAUTHORIZED],
+    [403, 'api_error', ProviderErrorReason.FORBIDDEN],
+    [404, 'not_found', 'NOT_FOUND'],
+    [408, 'api_error', ProviderErrorReason.REQUEST_TIMEOUT],
+    [429, 'rate_limited', 'RATE_LIMITED'],
+    [500, 'api_error', ProviderErrorReason.INTERNAL_SERVER_ERROR],
+    [503, 'api_error', ProviderErrorReason.INTERNAL_SERVER_ERROR]
+  ])('should map HTTP %s with the api title %s to the reason %s and keep the title in code', async (status, title, reason) => {
     const fetch = jest.fn(async () => ({
       ok: false,
       status,

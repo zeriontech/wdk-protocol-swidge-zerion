@@ -19,6 +19,30 @@ import ZerionProtocol, {
 
 import { ProviderError, SwidgeError } from '@tetherto/wdk-wallet/protocols'
 
+// The parent errors and types are importable from this package.
+import {
+  AccountRequiredError,
+  BridgeError,
+  DisposalError,
+  InvalidTokenError,
+  MaximumFeeExceededError,
+  NoSuchElementError,
+  ProviderError as ReExportedProviderError,
+  ProviderRequiredError,
+  ReadOnlyAccountRequiredError,
+  SwapError,
+  SwidgeError as ReExportedSwidgeError,
+  SwidgeErrorReason,
+  SwidgeProtocol,
+  ValueError,
+  type SwidgeCommonOptions,
+  type SwidgeExactInOptions,
+  type SwidgeExactOutOptions,
+  type SwidgeFeeType,
+  type SwidgeStatus,
+  type ZerionProtocolSpecificConfig
+} from 'wdk-protocol-swidge-zerion'
+
 declare const protocol: ZerionProtocol
 
 type IsAny<T> = 0 extends (1 & T) ? true : false
@@ -103,3 +127,30 @@ void sameClass
 void asInterface
 void reason
 void client
+
+const reExportedErrors: Array<new (...args: any[]) => Error> = [
+  AccountRequiredError,
+  BridgeError,
+  DisposalError,
+  InvalidTokenError,
+  MaximumFeeExceededError,
+  NoSuchElementError,
+  ProviderRequiredError,
+  ReadOnlyAccountRequiredError,
+  SwapError,
+  ValueError
+]
+
+const sameProviderError: typeof ProviderError = ReExportedProviderError
+const sameSwidgeError: typeof SwidgeError = ReExportedSwidgeError
+const parentClass: typeof SwidgeProtocol = SwidgeProtocol
+const insufficientBalance: string = SwidgeErrorReason.INSUFFICIENT_BALANCE
+
+const networkFeeType: SwidgeFeeType = 'network'
+const pendingStatus: SwidgeStatus = 'pending'
+const specificConfig: ZerionProtocolSpecificConfig = { apiKey: 'dummy-api-key' }
+
+declare const exactInOptions: SwidgeCommonOptions & SwidgeExactInOptions
+declare const exactOutOptions: SwidgeCommonOptions & SwidgeExactOutOptions
+
+void [reExportedErrors, sameProviderError, sameSwidgeError, parentClass, insufficientBalance, networkFeeType, pendingStatus, specificConfig, exactInOptions, exactOutOptions]

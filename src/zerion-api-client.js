@@ -104,6 +104,8 @@ export class ZerionApiClient {
    * Creates a new Zerion API client.
    *
    * @param {ZerionApiClientConfig} config - The client configuration.
+   * @throws {ValueError} If the configuration has no API key.
+   * @throws {ValueError} If no fetch implementation is available.
    */
   constructor (config = /** @type {ZerionApiClientConfig} */ ({})) {
     if (!config.apiKey || typeof config.apiKey !== 'string') {
@@ -148,6 +150,7 @@ export class ZerionApiClient {
    * @param {number} [params.slippagePercent] - Maximum acceptable slippage in percent.
    * @param {string} [params.currency] - Currency for the fiat values in the response.
    * @returns {Promise<*>} The raw quotes response.
+   * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
    */
   async getSwapQuotes (params) {
     return await this._requestJson('/v1/swap/quotes/', {
@@ -167,6 +170,7 @@ export class ZerionApiClient {
    * Returns the list of all chains supported by Zerion.
    *
    * @returns {Promise<*>} The raw chains response.
+   * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
    */
   async getChains () {
     return await this._requestJson('/v1/chains/', {})
@@ -180,6 +184,7 @@ export class ZerionApiClient {
    * @param {string} [params.outputChainId] - The destination chain id.
    * @param {'input' | 'output' | 'both'} [params.direction] - Which side of the route to list fungibles for.
    * @returns {Promise<*>} The raw fungibles response.
+   * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
    */
   async getSwapFungibles (params) {
     return await this._requestJson('/v1/swap/fungibles/', {
@@ -198,6 +203,7 @@ export class ZerionApiClient {
    * @param {string} [params.sort] - Sort order. Defaults to '-market_data.market_cap'.
    * @param {number} [params.pageSize] - Maximum number of fungibles to return (up to 100).
    * @returns {Promise<*>} The raw fungibles response.
+   * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
    */
   async listFungibles (params) {
     return await this._requestJson('/v1/fungibles/', {
@@ -212,6 +218,7 @@ export class ZerionApiClient {
    *
    * @param {string} fungibleId - The fungible id.
    * @returns {Promise<*>} The raw fungible response.
+   * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
    */
   async getFungible (fungibleId) {
     return await this._requestJson(`/v1/fungibles/${encodeURIComponent(fungibleId)}`, {})
@@ -223,6 +230,7 @@ export class ZerionApiClient {
    * @param {string} implementation - Implementation in the format `chain` or `chain:address`.
    *   When only the chain is provided, the chain's base (native) asset is returned.
    * @returns {Promise<*>} The raw fungible response.
+   * @throws {ZerionApiError} If the Zerion API cannot be reached or rejects the request.
    */
   async getFungibleByImplementation (implementation) {
     return await this._requestJson('/v1/fungibles/by-implementation', { implementation })

@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals'
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
+
+import { JsonRpcProvider, Network } from 'ethers'
 
 import { WalletAccountEvm, WalletAccountReadOnlyEvm } from '@tetherto/wdk-wallet-evm'
 
@@ -7,6 +9,7 @@ import { WalletAccountEvmErc4337 } from '@tetherto/wdk-wallet-evm-erc-4337'
 import {
   AccountRequiredError,
   BridgeError,
+  DisposalError,
   InvalidTokenError,
   MaximumFeeExceededError,
   NoSuchElementError,
@@ -26,6 +29,9 @@ const DUMMY_RPC_URL = 'https://mock-rpc-url.com'
 
 const DUMMY_USER_ADDRESS = '0xa460AEbce0d3A4BecAd8ccf9D6D4861296c503Bd'
 
+// The address that DUMMY_SEED derives at 0'/0/0, for the tests that sign with the real account.
+const DUMMY_SEED_ADDRESS = '0x405005C7c4422390F4B334F64Cf20E0b767131d0'
+
 const DUMMY_TOKEN_IN = '0x9e6b38E072f624fdC4Fbaf7bB12a7D9e657435ce'
 const DUMMY_TOKEN_OUT = '0x73091d62F1F11DCb172530126E9630e327770e05'
 const DUMMY_TOKEN_OUT_BASE_ADDRESS = '0x' + '44'.repeat(20)
@@ -33,6 +39,19 @@ const DUMMY_BRIDGE_TOKEN_SOURCE = '0x' + '11'.repeat(20)
 const DUMMY_BRIDGE_TOKEN_DESTINATION = '0x' + '22'.repeat(20)
 const DUMMY_UNKNOWN_TOKEN = '0x' + '33'.repeat(20)
 const DUMMY_ROUTER = '0xf90e98F3D8Dce44632E5020ABF2E122E0f99DFAb'
+
+const DUMMY_BUNDLER_URL = 'https://dummy-bundler-url.com'
+const DUMMY_PAYMASTER_URL = 'https://dummy-paymaster-url.com'
+const DUMMY_PAYMASTER_ADDRESS = '0x' + '77'.repeat(20)
+const DUMMY_PAYMASTER_TOKEN = '0xdAC17F958D2ee523a2206206994597C13D831ec7'
+
+// The token-paymaster mode of the erc-4337 account, as its configuration type defines it.
+const DUMMY_PAYMASTER_TOKEN_CONFIG = {
+  useNativeCoins: false,
+  paymasterUrl: DUMMY_PAYMASTER_URL,
+  paymasterAddress: DUMMY_PAYMASTER_ADDRESS,
+  paymasterToken: { address: DUMMY_PAYMASTER_TOKEN }
+}
 
 const DUMMY_SWAP_HASH = '0x' + 'ab'.repeat(32)
 const DUMMY_APPROVE_HASH = '0x' + 'cd'.repeat(32)
@@ -141,7 +160,19 @@ const DUMMY_BRIDGE_TOKEN_FUNGIBLE = {
   }
 }
 
+const DUMMY_PAYMASTER_TOKEN_FUNGIBLE = {
+  type: 'fungibles',
+  id: 'paymaster-token-id',
+  attributes: {
+    symbol: 'USDT',
+    name: 'Tether USD',
+    implementations: [{ chain_id: 'ethereum', address: DUMMY_PAYMASTER_TOKEN.toLowerCase(), decimals: 6 }],
+    market_data: { price: 1 }
+  }
+}
+
 const DUMMY_BY_IMPLEMENTATION = {
+  [`ethereum:${DUMMY_PAYMASTER_TOKEN.toLowerCase()}`]: DUMMY_PAYMASTER_TOKEN_FUNGIBLE,
   ethereum: DUMMY_ETH_FUNGIBLE,
   dummychain: DUMMY_NATIVE_FUNGIBLE,
   [`ethereum:${DUMMY_TOKEN_IN.toLowerCase()}`]: DUMMY_TOKEN_IN_FUNGIBLE,
@@ -165,6 +196,7 @@ const DUMMY_SWAP_TRANSACTION = { to: DUMMY_ROUTER, value: 1_000n, data: '0x1234'
 const DUMMY_APPROVE_TRANSACTION = { to: DUMMY_TOKEN_IN.toLowerCase(), value: 0n, data: DUMMY_APPROVE_DATA }
 
 const DUMMY_NETWORK_FEE = { type: 'network', amount: 10n ** 15n, token: 'eth', chain: 'ethereum', included: false, description: 'Network (gas) fee' }
+const DUMMY_PAYMASTER_NETWORK_FEE = { type: 'network', amount: 1_500_000n, token: 'paymaster-token-id', chain: 'ethereum', included: false, description: 'Network (gas) fee' }
 const DUMMY_PROTOCOL_FEE = { type: 'protocol', amount: 20_000_000n, token: 'token-out-id', chain: 'ethereum', included: true, description: 'Zerion protocol fee (0.8%)' }
 
 function makeQuote ({ approve = false, bridgeFee = false, error = null, executable = true, outputChain = 'ethereum' } = {}) {
@@ -247,6 +279,59 @@ function jsonResponse (payload, status = 200) {
     status,
     headers: { get: () => null },
     json: async () => payload
+  }
+}
+
+const DUMMY_BLOCK = {
+  number: '0x10',
+  hash: '0x' + '11'.repeat(32),
+  parentHash: '0x' + '00'.repeat(32),
+  timestamp: '0x1',
+  nonce: '0x0000000000000000',
+  difficulty: '0x0',
+  gasLimit: '0x1c9c380',
+  gasUsed: '0x0',
+  miner: '0x' + '00'.repeat(20),
+  extraData: '0x',
+  baseFeePerGas: '0x3b9aca00',
+  transactions: []
+}
+
+const DUMMY_RPC_ANSWERS = {
+  eth_chainId: { result: '0x1' },
+  eth_estimateGas: { result: '0x33450' },
+  eth_getTransactionCount: { result: '0x5' },
+  eth_getBlockByNumber: { result: DUMMY_BLOCK },
+  eth_maxPriorityFeePerGas: { result: '0x3b9aca00' },
+  eth_gasPrice: { result: '0x77359400' }
+}
+
+// A json-rpc backend that answers from a table, so the real wallet account and its
+// real failover provider run without a network. An answer is `{ result }`,
+// `{ error }` (a json-rpc error response) or `{ failure }` (the request itself fails).
+// The read cache of ethers is off, so each call reaches the table.
+class DummyRpc extends JsonRpcProvider {
+  constructor (answers) {
+    super('https://dummy-rpc-url.com', Network.from(1), { staticNetwork: true, batchMaxCount: 1, cacheTimeout: -1 })
+
+    this.answers = { ...DUMMY_RPC_ANSWERS, ...answers }
+    this.methods = []
+  }
+
+  async _send (payload) {
+    const { id, method } = Array.isArray(payload) ? payload[0] : payload
+
+    this.methods.push(method)
+
+    const answer = this.answers[method]
+
+    if (answer === undefined) throw new Error(`Unexpected rpc method: ${method}`)
+
+    const { result, error, failure } = typeof answer === 'function' ? answer() : answer
+
+    if (failure) throw failure
+
+    return [error ? { id, error } : { id, result }]
   }
 }
 
@@ -418,7 +503,7 @@ describe('ZerionProtocol', () => {
         expect(error).toBeInstanceOf(ZerionApiError)
         expect(error).toBeInstanceOf(ProviderError)
         expect(error.code).toBe('invalid_response')
-        expect(error.reason).toBe('invalid_response')
+        expect(error.reason).toBe('INVALID_RESPONSE')
       })
 
       test('should reject invalid executable output amounts', async () => {
@@ -807,14 +892,6 @@ describe('ZerionProtocol', () => {
         expect(error.transactions).toEqual([])
       })
 
-      test('should treat a json-rpc refusal as a send failure', async () => {
-        account.sendTransaction.mockRejectedValue(Object.assign(new Error('could not coalesce error'), { code: 'UNKNOWN_ERROR', error: { code: -32000, message: 'intrinsic gas too low' } }))
-
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
-
-        expect(error.reason).toBe('SEND_FAILED')
-      })
-
       // A failover provider retries a send on another rpc: these answers mean the
       // first rpc may already have broadcast the transaction.
       test.each([
@@ -833,7 +910,8 @@ describe('ZerionProtocol', () => {
       test.each([
         ['a timeout', Object.assign(new Error('timeout'), { code: 'TIMEOUT' })],
         ['a network failure', Object.assign(new Error('fetch failed'), { code: 'NETWORK_ERROR' })],
-        ['an unclassified error', new Error('socket hang up')]
+        ['an unclassified error', new Error('socket hang up')],
+        ['a json-rpc error that ethers cannot classify', Object.assign(new Error('could not coalesce error'), { code: 'UNKNOWN_ERROR', error: { code: -32000, message: 'intrinsic gas too low' } })]
       ])('should report an unknown broadcast outcome after %s', async (_, failure) => {
         account.sendTransaction.mockRejectedValue(failure)
 
@@ -843,6 +921,17 @@ describe('ZerionProtocol', () => {
         expect(unknown.reason).toBe('BROADCAST_OUTCOME_UNKNOWN')
         expect(unknown.cause).toBe(failure)
         expect(unknown.transactions).toEqual([])
+      })
+
+      test('should throw if the account has been disposed', async () => {
+        // Use the wallet's own sendTransaction, not the stub.
+        delete account.sendTransaction
+        account.dispose()
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error).toBeInstanceOf(DisposalError)
+        expect(error.transactions).toEqual([])
       })
 
       test('should map insufficient funds to a swidge error', async () => {
@@ -996,6 +1085,130 @@ describe('ZerionProtocol', () => {
 
         expect(error).toBeInstanceOf(AccountRequiredError)
         expect(error.message).toContain('non read-only')
+      })
+    })
+
+    describe('swidge with a failover provider', () => {
+      let rpcs
+
+      const createFailoverProtocol = (firstAnswers, secondAnswers) => {
+        rpcs = [new DummyRpc(firstAnswers), new DummyRpc(secondAnswers)]
+
+        const quote = makeQuote()
+
+        quote.attributes.transaction_swap.evm.from = DUMMY_SEED_ADDRESS
+        quotesResponse = { data: [quote] }
+
+        return createProtocol(new WalletAccountEvm(DUMMY_SEED, "0'/0/0", { provider: rpcs }))
+      }
+
+      afterEach(() => {
+        for (const rpc of rpcs) rpc.destroy()
+      })
+
+      // The first rpc may have broadcast the transaction before its answer was lost,
+      // so no answer of the second rpc proves that the send was refused.
+      test.each([
+        ['a generic json-rpc error', { code: -32603, message: 'internal error' }, 'UNKNOWN_ERROR'],
+        ['insufficient funds', { code: -32000, message: 'insufficient funds for gas * price + value: balance 0, tx cost 1000000000000000000' }, 'INSUFFICIENT_FUNDS'],
+        ['an unavailable method', { code: -32601, message: 'the method eth_sendRawTransaction does not exist/is not available' }, 'UNSUPPORTED_OPERATION']
+      ])('should report an unknown broadcast outcome when the first rpc times out and the second answers %s', async (_, answer, code) => {
+        const timeout = Object.assign(new Error('request timeout'), { code: 'TIMEOUT' })
+
+        protocol = createFailoverProtocol(
+          { eth_sendRawTransaction: { failure: timeout } },
+          { eth_sendRawTransaction: { error: answer } }
+        )
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error).toBeInstanceOf(ProviderError)
+        expect(error.reason).toBe('BROADCAST_OUTCOME_UNKNOWN')
+        expect(error.cause.code).toBe(code)
+        expect(error.transactions).toEqual([])
+        expect(rpcs[0].methods).toContain('eth_sendRawTransaction')
+        expect(rpcs[1].methods).toContain('eth_sendRawTransaction')
+      })
+
+      test('should throw a send failure if the rpcs refuse a call that comes before the broadcast', async () => {
+        const headerNotFound = { error: { code: -32000, message: 'header not found' } }
+
+        protocol = createFailoverProtocol({ eth_getTransactionCount: headerNotFound }, { eth_getTransactionCount: headerNotFound })
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error).toBeInstanceOf(ProviderError)
+        expect(error.reason).toBe('SEND_FAILED')
+        expect(error.cause.code).toBe('UNKNOWN_ERROR')
+        expect(error.transactions).toEqual([])
+        expect(rpcs[0].methods).not.toContain('eth_sendRawTransaction')
+        expect(rpcs[1].methods).not.toContain('eth_sendRawTransaction')
+      })
+
+      test('should throw if the gas estimate of the send reports insufficient funds', async () => {
+        let estimates = 0
+
+        // The estimate of the quote passes, the estimates of the send do not.
+        const estimateGas = () => estimates++ === 0
+          ? { result: '0x33450' }
+          : { error: { code: -32000, message: 'insufficient funds for gas * price + value' } }
+
+        protocol = createFailoverProtocol({ eth_estimateGas: estimateGas }, { eth_estimateGas: estimateGas })
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error).toBeInstanceOf(SwidgeError)
+        expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_BALANCE)
+        expect(error.transactions).toEqual([])
+        expect(rpcs[0].methods).not.toContain('eth_sendRawTransaction')
+        expect(rpcs[1].methods).not.toContain('eth_sendRawTransaction')
+      })
+    })
+
+    describe('swidge with a single rpc', () => {
+      let rpc
+
+      beforeEach(() => {
+        rpc = new DummyRpc({
+          eth_sendRawTransaction: { error: { code: -32000, message: 'insufficient funds for gas * price + value: balance 0, tx cost 1000000000000000000' } }
+        })
+
+        const quote = makeQuote()
+
+        quote.attributes.transaction_swap.evm.from = DUMMY_SEED_ADDRESS
+        quotesResponse = { data: [quote] }
+      })
+
+      afterEach(() => {
+        rpc.destroy()
+      })
+
+      // An account created with one rpc url sends each call once, so the refusal is final.
+      test('should throw an insufficient balance error if the account was created with one rpc url and the rpc refuses the broadcast', async () => {
+        const single = new WalletAccountEvm(DUMMY_SEED, "0'/0/0", { provider: DUMMY_RPC_URL })
+
+        single._provider = rpc
+
+        const error = await rejectionOf(createProtocol(single).swidge(sameChainOptions))
+
+        expect(error).toBeInstanceOf(SwidgeError)
+        expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_BALANCE)
+        expect(error.cause.code).toBe('INSUFFICIENT_FUNDS')
+        expect(error.transactions).toEqual([])
+        expect(rpc.methods.filter(method => method === 'eth_sendRawTransaction')).toHaveLength(1)
+      })
+
+      // A wallet manager gives its accounts a provider object. The object does not
+      // show whether it sends a call again on another rpc.
+      test('should report an unknown broadcast outcome if the account has a provider object and the rpc refuses the broadcast', async () => {
+        protocol = createProtocol(new WalletAccountEvm(DUMMY_SEED, "0'/0/0", { provider: rpc }))
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+
+        expect(error).toBeInstanceOf(ProviderError)
+        expect(error.reason).toBe('BROADCAST_OUTCOME_UNKNOWN')
+        expect(error.cause.code).toBe('INSUFFICIENT_FUNDS')
+        expect(error.transactions).toEqual([])
       })
     })
 
@@ -1455,7 +1668,9 @@ describe('ZerionProtocol', () => {
       account = new WalletAccountEvmErc4337(DUMMY_SEED, "0'/0/0", {
         chainId: 1,
         provider: DUMMY_RPC_URL,
-        safeModulesVersion: '0.3.0'
+        bundlerUrl: DUMMY_BUNDLER_URL,
+        safeModulesVersion: '0.3.0',
+        useNativeCoins: true
       })
 
       account.getAddress = jest.fn().mockResolvedValue(DUMMY_USER_ADDRESS)
@@ -1470,11 +1685,11 @@ describe('ZerionProtocol', () => {
     test('should bundle the approval with the swap', async () => {
       quotesResponse = { data: [makeQuote({ approve: true })] }
 
-      const result = await protocol.swidge(sameChainOptions, { paymasterToken: 'USDT' })
+      const result = await protocol.swidge(sameChainOptions, DUMMY_PAYMASTER_TOKEN_CONFIG)
 
-      expect(account.quoteSendTransaction).toHaveBeenCalledWith([DUMMY_APPROVE_TRANSACTION, DUMMY_SWAP_TRANSACTION], { paymasterToken: 'USDT' })
+      expect(account.quoteSendTransaction).toHaveBeenCalledWith([DUMMY_APPROVE_TRANSACTION, DUMMY_SWAP_TRANSACTION], DUMMY_PAYMASTER_TOKEN_CONFIG)
       expect(account.sendTransaction).toHaveBeenCalledTimes(1)
-      expect(account.sendTransaction).toHaveBeenCalledWith([DUMMY_APPROVE_TRANSACTION, DUMMY_SWAP_TRANSACTION], { paymasterToken: 'USDT' })
+      expect(account.sendTransaction).toHaveBeenCalledWith([DUMMY_APPROVE_TRANSACTION, DUMMY_SWAP_TRANSACTION], DUMMY_PAYMASTER_TOKEN_CONFIG)
       expect(getTransactionReceiptMock).not.toHaveBeenCalled()
 
       expect(result.id).toBe(DUMMY_SWAP_HASH)
@@ -1483,7 +1698,7 @@ describe('ZerionProtocol', () => {
         { hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'approval' },
         { hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }
       ])
-      expect(result.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 12_345n }, DUMMY_PROTOCOL_FEE])
+      expect(result.fees).toEqual([{ ...DUMMY_PAYMASTER_NETWORK_FEE, amount: 12_345n }, DUMMY_PROTOCOL_FEE])
     })
 
     test('should send a single transaction when no approval is needed', async () => {
@@ -1551,9 +1766,135 @@ describe('ZerionProtocol', () => {
       expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_BALANCE)
       expect(error.cause).toBe(failure)
     })
+
+    // In this mode the wallet returns the fee in the paymaster token's base units.
+    describe('with a token paymaster', () => {
+      const isPaymasterTokenLookup = (url) => new URL(url).searchParams.get('implementation') === `ethereum:${DUMMY_PAYMASTER_TOKEN.toLowerCase()}`
+
+      beforeEach(() => {
+        account = new WalletAccountEvmErc4337(DUMMY_SEED, "0'/0/0", {
+          chainId: 1,
+          provider: DUMMY_RPC_URL,
+          bundlerUrl: DUMMY_BUNDLER_URL,
+          safeModulesVersion: '0.3.0',
+          ...DUMMY_PAYMASTER_TOKEN_CONFIG
+        })
+
+        account.getAddress = jest.fn().mockResolvedValue(DUMMY_USER_ADDRESS)
+        account.quoteSendTransaction = jest.fn().mockResolvedValue({ fee: 1_500_000n })
+        account.sendTransaction = jest.fn().mockResolvedValue({ hash: DUMMY_SWAP_HASH, fee: 1_400_000n })
+
+        protocol = createProtocol(account)
+      })
+
+      test('should quote the network fee in the paymaster token', async () => {
+        const quote = await protocol.quoteSwidge(sameChainOptions)
+
+        expect(quote.fees).toEqual([DUMMY_PAYMASTER_NETWORK_FEE, DUMMY_PROTOCOL_FEE])
+      })
+
+      test('should report the paid network fee in the paymaster token', async () => {
+        const result = await protocol.swidge(sameChainOptions)
+
+        expect(result.fees).toEqual([{ ...DUMMY_PAYMASTER_NETWORK_FEE, amount: 1_400_000n }, DUMMY_PROTOCOL_FEE])
+      })
+
+      test('should throw if the paymaster-token fee exceeds maxNetworkFeeBps', async () => {
+        const error = await rejectionOf(protocol.swidge(sameChainOptions, { maxNetworkFeeBps: 100 }))
+
+        expect(error).toBeInstanceOf(MaximumFeeExceededError)
+        expect(error.message).toBe('The network fee (150.0 bps) exceeds maxNetworkFeeBps (100).')
+        expect(account.sendTransaction).not.toHaveBeenCalled()
+      })
+
+      test('should accept a paymaster-token fee within maxNetworkFeeBps', async () => {
+        const result = await protocol.swidge(sameChainOptions, { maxNetworkFeeBps: 150 })
+
+        expect(result.hash).toBe(DUMMY_SWAP_HASH)
+        expect(result.fees).toEqual([{ ...DUMMY_PAYMASTER_NETWORK_FEE, amount: 1_400_000n }, DUMMY_PROTOCOL_FEE])
+      })
+
+      test('should not read the price of the paymaster token if no network fee cap is set', async () => {
+        await protocol.quoteSwidge(sameChainOptions)
+        await protocol.swidge(sameChainOptions)
+
+        expect(fetchMock.mock.calls.filter(([url]) => isPaymasterTokenLookup(url))).toHaveLength(1)
+      })
+
+      test('should throw if the Zerion API fails to report the price of the paymaster token', async () => {
+        const respond = fetchMock.getMockImplementation()
+
+        let lookups = 0
+
+        // The first lookup resolves the token, the second one reads its price.
+        fetchMock.mockImplementation(async (url) => isPaymasterTokenLookup(url) && ++lookups > 1
+          ? jsonResponse({ errors: [{ title: 'internal_error', detail: 'Internal error' }] }, 500)
+          : respond(url))
+
+        protocol = createProtocol(account, { maxRetries: 0 })
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions, { maxNetworkFeeBps: 100 }))
+
+        expect(error).toBeInstanceOf(ZerionApiError)
+        expect(error.reason).toBe('INTERNAL_SERVER_ERROR')
+        expect(error.status).toBe(500)
+        expect(account.sendTransaction).not.toHaveBeenCalled()
+      })
+
+      test('should throw if maxNetworkFeeBps cannot be verified because the paymaster token has no price', async () => {
+        const respond = fetchMock.getMockImplementation()
+
+        const withoutPrice = {
+          ...DUMMY_PAYMASTER_TOKEN_FUNGIBLE,
+          attributes: { ...DUMMY_PAYMASTER_TOKEN_FUNGIBLE.attributes, market_data: { price: null } }
+        }
+
+        fetchMock.mockImplementation(async (url) => isPaymasterTokenLookup(url)
+          ? jsonResponse({ data: withoutPrice })
+          : respond(url))
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions, { maxNetworkFeeBps: 100 }))
+
+        expect(error).toBeInstanceOf(MaximumFeeExceededError)
+        expect(error.message).toBe(`maxNetworkFeeBps cannot be verified because the paymaster token ('${DUMMY_PAYMASTER_TOKEN.toLowerCase()}') has no known decimals or USD price.`)
+        expect(account.sendTransaction).not.toHaveBeenCalled()
+      })
+
+      test('should throw if maxNetworkFeeBps cannot be verified for a paymaster token unknown to Zerion', async () => {
+        const config = { maxNetworkFeeBps: 100, paymasterToken: { address: DUMMY_UNKNOWN_TOKEN } }
+
+        const error = await rejectionOf(protocol.swidge(sameChainOptions, config))
+
+        expect(error).toBeInstanceOf(MaximumFeeExceededError)
+        expect(error.message).toBe(`maxNetworkFeeBps cannot be verified because the paymaster token ('${DUMMY_UNKNOWN_TOKEN}') has no known decimals or USD price.`)
+        expect(account.sendTransaction).not.toHaveBeenCalled()
+      })
+
+      test('should denominate the fee in the token address when Zerion does not know the paymaster token', async () => {
+        const result = await protocol.swidge(sameChainOptions, { paymasterToken: { address: DUMMY_UNKNOWN_TOKEN } })
+
+        expect(result.fees).toEqual([{ ...DUMMY_PAYMASTER_NETWORK_FEE, amount: 1_400_000n, token: DUMMY_UNKNOWN_TOKEN }, DUMMY_PROTOCOL_FEE])
+      })
+
+      test('should keep the native token for a sponsored operation', async () => {
+        account.quoteSendTransaction.mockResolvedValue({ fee: 0n })
+        account.sendTransaction.mockResolvedValue({ hash: DUMMY_SWAP_HASH, fee: 0n })
+
+        const result = await protocol.swidge(sameChainOptions, { isSponsored: true, maxNetworkFeeBps: 100 })
+
+        expect(result.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 0n }, DUMMY_PROTOCOL_FEE])
+      })
+    })
   })
 
   describe('without an account', () => {
+    test('should throw if the configuration has no api key and no client', () => {
+      const create = () => new ZerionProtocol(undefined, { fetch: fetchMock })
+
+      expect(create).toThrow(ValueError)
+      expect(create).toThrow("A Zerion API key is required (config.apiKey). Get one at 'https://dashboard.zerion.io'.")
+    })
+
     beforeEach(() => {
       protocol = createProtocol(undefined)
     })
