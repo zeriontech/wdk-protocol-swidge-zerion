@@ -18,7 +18,7 @@ Describe what you expected to happen.
 
 ## Current behaviour
 
-Describe what happened instead.
+Describe what happened instead. Never paste API keys, seed phrases or private keys.
 
 ## Steps to reproduce
 
@@ -28,7 +28,7 @@ Describe what happened instead.
 
 ## Environment
 
-- Node version:
-- Package version:
+- Runtime and version (Node or Bare):
+- Package version (`wdk-protocol-swidge-zerion`) and `@tetherto/wdk-wallet-evm` / `-erc-4337` versions:
 - Wallet account type (read-only, EOA, or ERC-4337):
 - Source and destination chains:
