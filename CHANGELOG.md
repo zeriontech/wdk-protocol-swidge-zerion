@@ -8,19 +8,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `ZerionErrorReason`, a frozen object with every `reason` that the module sets when the WDK enums have no fitting value: `NOT_FOUND`, `RATE_LIMITED`, `BAD_REQUEST`, `INVALID_RESPONSE`, `RPC_ERROR`, `CHAIN_MISMATCH`, `BROADCAST_OUTCOME_UNKNOWN`, `APPROVAL_TIMEOUT`, `NO_ROUTE_FOUND`, `REVERTED`, `APPROVAL_REVERTED`, `APPROVAL_DROPPED` and `INCOMPLETE_EXECUTION`.
+- `swidge()` checks, before the first send, that the provider of the account is on the chain of the quote (`ProviderError` with reason `CHAIN_MISMATCH`).
+- `swidge()` with a standard account that approves first quotes the swap again after the approval is confirmed and checks `maxNetworkFeeBps` again; a failure carries the approval in `transactions`.
+- Validation of API quotes: the input amount must equal the request, and the native value of a same-chain swap is bounded by the input amount (for a native input) plus the native fees of the quote.
+- The constructor validates `maxNetworkFeeBps`, `maxProtocolFeeBps`, `slippagePercent`, `approvalPollIntervalMs` and `approvalTimeoutMs`, and `ZerionApiClient` validates `timeoutMs`, `maxRetries` and `retryDelayMs` (`ValueError`). `quoteSwidge()` validates `minAmountOut`.
+- Types of the Zerion API payloads (`ZerionApiQuotesResponse`, `ZerionApiFungible` and the rest), `ZerionSwidgeConfig` for the `swidge()` config, `ZerionProtocolSettings` and `ZerionCustomClientConfig`. The `swidge()` config and the transactions sent to the wallet use the types of `@tetherto/wdk-wallet-evm` and `@tetherto/wdk-wallet-evm-erc-4337`, which are now dependencies for their types only.
+- CI runs the unit gates on Node 20 and 22. `npm run test:packed` fails when the module or WDK Core gets its own copy of `@tetherto/wdk-wallet`; `PACKED_CHECK_ONLY=1` runs only the install check.
+- README sections on the `swidge()` config, legacy `swap()` / `bridge()` results, publishing and migration.
+
 - `ZerionProtocol` named export, `ISwidgeProtocol` re-export and the `toSwidgeErrorReason` helper.
 - Re-exports from `@tetherto/wdk-wallet/protocols`, so callers can import everything from this package: the error classes that the API can throw (`AccountRequiredError`, `ReadOnlyAccountRequiredError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError`, `SwidgeError`, `SwapError`, `BridgeError`, `MaximumFeeExceededError`, `NoSuchElementError`, `DisposalError`), `SwidgeProtocol`, `SwidgeErrorReason`, and the types `SwidgeStatus`, `SwidgeFeeType`, `SwidgeCommonOptions`, `SwidgeExactInOptions`, `SwidgeExactOutOptions`. Also the `ZerionProtocolSpecificConfig` type.
 - `@throws` documentation for `ZerionApiClient`, the `ZerionProtocol` constructor and `DisposalError` on `swidge()`.
 - `toProviderErrorReason` helper and the `NO_ROUTE_FOUND` reason constant.
 - Type exports for the public API: `ZerionApiClientConfig`, `ZerionSwidgeStatusOptions`, `ZerionSwidgeStatusResult`, `ZerionSwidgeSupportedChain`, `ZerionSwidgeSupportedToken` and `ZerionSwidgeSupportedTokensOptions`.
 - Errors thrown by `swidge()` after its first transaction was sent carry `transactions`, the transactions sent so far.
-- `ProviderError` with reason `BROADCAST_OUTCOME_UNKNOWN` when a send fails in a way that does not prove the transaction was refused, including "already known" and "nonce too low" answers that a failover provider gets after an earlier broadcast, and JSON-RPC errors that cannot be classified. A refusal of the broadcast call itself (for example "insufficient funds" answered to `eth_sendRawTransaction`) also has this reason, unless the account was created directly with one RPC url: a provider with more than one RPC can send the call again after an earlier attempt broadcast the transaction, and an account from a wallet manager or WDK Core does not show which provider it has. A refusal of a call that comes before the broadcast keeps `SEND_FAILED` or `INSUFFICIENT_BALANCE`.
+- `ProviderError` with reason `BROADCAST_OUTCOME_UNKNOWN` when a send fails in a way that does not prove the transaction was refused, including "already known" and "nonce too low" answers that a failover provider gets after an earlier broadcast, and JSON-RPC errors that cannot be classified. A refusal of the broadcast call itself (for example "insufficient funds" answered to `eth_sendRawTransaction`) also has this reason, unless the account was created directly with one RPC url: a provider with more than one RPC can send the call again after an earlier attempt broadcast the transaction, and an account from a wallet manager or WDK Core does not show which provider it has. A refusal of a call that comes before the broadcast never has this reason.
 - `approvalPollIntervalMs` / `approvalTimeoutMs` configuration for standard-account approvals.
 - Tests: the main flow through WDK Core, live quotes per network and live write flows (`npm run test:live`, gated on environment variables), and a Bare run of the packed module (`npm run test:bare`).
 - `.env.example` with every variable that the demo, the examples and the tests read, a runnable read-only example in `examples/quote.js`, and coverage reporting (`npm run test:coverage`).
 - README sections documenting the WDK status and fee mappings, configuration defaults, the supported interface version, the module's data flow, known limitations, and what to do for each error.
 
 ### Changed
+
+- Errors follow the WDK error contract call by call: each failure of the account, its node, its bundler or the Zerion API is matched by its class or code and translated into an error the method declares, with `reason` and `cause`; anything else is a bug and is thrown unchanged. The only exception is the send itself, where any failure that does not prove a refusal is reported as `BROADCAST_OUTCOME_UNKNOWN`.
+- Provider failures carry the reason of the failure (`REQUEST_TIMEOUT`, `NETWORK_ERROR`, `INTERNAL_SERVER_ERROR`, `RPC_ERROR`, `INVALID_RESPONSE`) instead of the reasons `SEND_FAILED`, `ESTIMATION_FAILED`, `RECEIPT_LOOKUP_FAILED`, `NETWORK_DETECTION_FAILED`, `APPROVAL_LOOKUP_FAILED` and `NATIVE_ASSET_UNRESOLVED`, which are gone. The message names the operation.
+- A transaction that reverts in the wallet's simulation throws `SwidgeError` with reason `REVERTED` instead of `ProviderError`; a reverted approval throws `SwidgeError` with reason `APPROVAL_REVERTED`.
+- A typed `ProviderError` from the wallet's send (for example a timeout) counts as an unknown broadcast outcome; only input and state errors, and insufficient funds, prove a refusal.
+- `getSwidgeStatus` reads the status through the account's `getTransaction` for both account types, and reports `cancelled` only after two readings agree. Ids must be a bare hash or `fromChain:toChain:hash`.
+- The approval of a standard account is awaited through `getTransaction`: a replaced approval throws `SwidgeError` with reason `APPROVAL_DROPPED`, and provider failures are retried until `approvalTimeoutMs`.
+- The approval is always for exactly the input amount, even when the API asks for more.
+- A token address resolves only as a deployment on its chain; the fallback to a Zerion fungible id of the same form is gone.
+- `slippage` is sent as an exact percentage (`0.07` becomes `7`, not `7.000000000000001`).
+- A fee reports the chain on which its token was found. A protocol fee without a token is reported in the native coin of the source chain, as the Zerion API documents.
+- A malformed amount or a body that is not JSON in an API response throws `ZerionApiError` with reason `INVALID_RESPONSE` (status 200, not retried) instead of `ValueError` or `NETWORK_ERROR`.
+- An `undefined` fee cap in the `swidge()` config keeps the configured cap.
+- Publishing uses npm trusted publishing instead of a token. The demo and the example use Tether assets and no default wallet.
+- Tests drive the real wallet classes and stub only the network edge; the live tests moved to `tests/integration`.
+- Built against `@tetherto/wdk-wallet-evm-erc-4337` 1.0.0-beta.29.
 
 - `@tetherto/wdk-wallet` is a caret dependency (`^1.0.0-beta.27`), so the module shares one copy with `@tetherto/wdk` and `registerProtocol` recognises it. The wallet modules (`@tetherto/wdk-wallet-evm`, `@tetherto/wdk-wallet-evm-erc-4337`) stay development dependencies; the module does not import them at runtime.
 - `quoteSwidge()` (and `quoteSwap()` / `quoteBridge()`) no longer apply the fee caps and no longer throw `MaximumFeeExceededError`. `swidge()` still enforces them.
@@ -42,9 +67,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Removed
 
+- The reasons `SEND_FAILED`, `ESTIMATION_FAILED`, `RECEIPT_LOOKUP_FAILED`, `NETWORK_DETECTION_FAILED`, `APPROVAL_LOOKUP_FAILED` and `NATIVE_ASSET_UNRESOLVED` (see Changed).
+- The `ProviderRequiredError` tags of `getSupportedChains` and `getSupportedTokens`, which cannot throw it, and the declarations of the internal `amounts` module.
+- `sideEffects: false` in `package.json` (the Bare entry has a side effect), `.npmignore` and `tsconfig.json`, which nothing used.
+
 - **Breaking:** `ZerionError`, `ZerionCapabilityError` and `ZerionAllowanceError`.
 
 ### Fixed
+
+- A per-call `{ maxNetworkFeeBps: undefined }` removed the configured cap.
+- A quote whose input amount differs from the request, or an ERC-20 swap that also sends native value, was executed.
+- An approval for more than the input amount (for example the maximum allowance) was sent.
+- A misconfigured account (configured for one chain, its provider on another) signed the quote for the wrong chain.
+- One `dropped` reading reported `cancelled`, although the transaction may have been mined between two reads.
+- A wallet without `getTransaction` reported an unknown hash as `pending`; ids with two or more than three parts were accepted.
+- A typed provider timeout from the send was reported as a clean failure, although the transaction may have been broadcast.
+- An error after a send could lose the hashes of the sent transactions when it could not carry them.
+- `maxRetries: -1` or `NaN` made every API request throw `undefined`.
 
 - A non-string `refundAddress` (for example `null`) throws `ValueError` instead of `TypeError`.
 - Waived protocol fees, which the API reports without a denomination or fiat value, no longer reject quotes or fail fee-cap checks.
