@@ -14,6 +14,10 @@
 
 'use strict'
 
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
+
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
+
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeProtocolConfig} SwidgeProtocolConfig */
 
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeOptions} SwidgeOptions */
@@ -46,9 +50,21 @@
 
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeExactOutOptions} SwidgeExactOutOptions */
 
+/** @typedef {import('@tetherto/wdk-wallet-evm-erc-4337').EvmErc4337WalletPaymasterTokenConfig} EvmErc4337WalletPaymasterTokenConfig */
+
+/** @typedef {import('@tetherto/wdk-wallet-evm-erc-4337').EvmErc4337WalletSponsorshipPolicyConfig} EvmErc4337WalletSponsorshipPolicyConfig */
+
+/** @typedef {import('@tetherto/wdk-wallet-evm-erc-4337').EvmErc4337WalletNativeCoinsConfig} EvmErc4337WalletNativeCoinsConfig */
+
 /** @typedef {import('./src/zerion-protocol.js').ZerionProtocolConfig} ZerionProtocolConfig */
 
 /** @typedef {import('./src/zerion-protocol.js').ZerionProtocolSpecificConfig} ZerionProtocolSpecificConfig */
+
+/** @typedef {import('./src/zerion-protocol.js').ZerionProtocolSettings} ZerionProtocolSettings */
+
+/** @typedef {import('./src/zerion-protocol.js').ZerionCustomClientConfig} ZerionCustomClientConfig */
+
+/** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeConfig} ZerionSwidgeConfig */
 
 /** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeOptions} ZerionSwidgeOptions */
 
@@ -63,6 +79,46 @@
 /** @typedef {import('./src/zerion-protocol.js').ZerionSwidgeSupportedTokensOptions} ZerionSwidgeSupportedTokensOptions */
 
 /** @typedef {import('./src/zerion-api-client.js').ZerionApiClientConfig} ZerionApiClientConfig */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiAmount} ZerionApiAmount */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiResourceReference} ZerionApiResourceReference */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiFee} ZerionApiFee */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiEvmTransaction} ZerionApiEvmTransaction */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiTransaction} ZerionApiTransaction */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiQuoteError} ZerionApiQuoteError */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiQuoteAttributes} ZerionApiQuoteAttributes */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiChainRelationship} ZerionApiChainRelationship */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiQuoteRelationships} ZerionApiQuoteRelationships */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiQuote} ZerionApiQuote */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiQuotesResponse} ZerionApiQuotesResponse */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiChainAttributes} ZerionApiChainAttributes */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiChain} ZerionApiChain */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiChainsResponse} ZerionApiChainsResponse */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiImplementation} ZerionApiImplementation */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiMarketData} ZerionApiMarketData */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiFungibleAttributes} ZerionApiFungibleAttributes */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiFungible} ZerionApiFungible */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiFungibleResponse} ZerionApiFungibleResponse */
+
+/** @typedef {import('./src/zerion-api-client.js').ZerionApiFungiblesResponse} ZerionApiFungiblesResponse */
 
 /** @typedef {import('./src/errors.js').ZerionApiErrorDetails} ZerionApiErrorDetails */
 
@@ -90,4 +146,4 @@ export {
 
 export { ZerionApiClient } from './src/zerion-api-client.js'
 
-export { ZerionApiError, ZerionQuoteError, NO_ROUTE_FOUND, toProviderErrorReason, toSwidgeErrorReason } from './src/errors.js'
+export { ZerionApiError, ZerionQuoteError, ZerionErrorReason, NO_ROUTE_FOUND, toProviderErrorReason, toSwidgeErrorReason } from './src/errors.js'
