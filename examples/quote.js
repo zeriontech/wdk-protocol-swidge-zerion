@@ -15,7 +15,7 @@
 // Quotes a same-chain swap and a cross-chain bridge as a read-only wallet.
 // Nothing is signed or broadcast.
 //
-//   ZERION_API_KEY=... node examples/quote.js
+//   ZERION_API_KEY=... LIVE_QUOTE_ADDRESS=0x... node examples/quote.js
 
 import { WalletAccountReadOnlyEvm } from '@tetherto/wdk-wallet-evm'
 
@@ -24,9 +24,16 @@ import ZerionProtocol from 'wdk-protocol-swidge-zerion'
 const USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7' // USD₮ on Ethereum
 const USDT0_ARBITRUM = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9' // USD₮0 on Arbitrum
 
-// Any address works for quotes; use the wallet that will execute the swidge
-// so balances and allowances are evaluated for the right account.
-const account = new WalletAccountReadOnlyEvm('0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045', {
+// Quote as the wallet that will execute the swidge, so balances and
+// allowances are evaluated for the right account.
+const address = process.env.LIVE_QUOTE_ADDRESS
+
+if (!address) {
+  console.error('Set LIVE_QUOTE_ADDRESS to the wallet address to quote as.')
+  process.exit(1)
+}
+
+const account = new WalletAccountReadOnlyEvm(address, {
   provider: 'https://ethereum-rpc.publicnode.com'
 })
 

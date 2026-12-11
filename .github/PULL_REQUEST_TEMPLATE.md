@@ -16,6 +16,8 @@ Explain the problem this solves and link the related issue, if any.
 ## Verification
 
 - [ ] `npm run lint`
-- [ ] `npm test`
-- [ ] `npm run test:types` (update `types/` by hand with any JSDoc change)
-- [ ] Documentation and examples updated where needed
+- [ ] `npm test` (or `npm run test:coverage`)
+- [ ] `npm run test:types` (the declarations in `types/` are hand-written: update them with any API or JSDoc change)
+- [ ] `npm run test:packed` / `npm run test:bare` for packaging or runtime changes (needs `ZERION_API_KEY` and `LIVE_QUOTE_ADDRESS`)
+- [ ] `npm run test:live` for Zerion API changes (needs `ZERION_API_KEY`; quotes only unless `LIVE_WRITE=1`)
+- [ ] README, CHANGELOG and examples updated where needed

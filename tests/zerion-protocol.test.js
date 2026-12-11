@@ -1,178 +1,226 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals'
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
-import { WalletAccountEvm, WalletAccountReadOnlyEvm } from '@tetherto/wdk-wallet-evm'
+import * as ethers from 'ethers'
 
-import { WalletAccountEvmErc4337 } from '@tetherto/wdk-wallet-evm-erc-4337'
+import { ProviderError as WalletProviderError, ProviderErrorReason } from '@tetherto/wdk-wallet'
 
-import {
+// The network edge of the real wallet accounts: every json-rpc call of an ethers
+// provider goes to rpcMock, every bundler and paymaster request to bundlerMock.
+
+const rpcMock = jest.fn()
+const bundlerMock = jest.fn()
+const zerionFetchMock = jest.fn()
+
+class RpcError extends Error {
+  constructor (code, message) {
+    super(message)
+
+    this.rpcError = { code, message }
+  }
+}
+
+class DummyJsonRpcProvider extends ethers.JsonRpcProvider {
+  constructor (url, network, options) {
+    super(url, network, { ...options, batchMaxCount: 1, cacheTimeout: -1 })
+
+    this.dummyUrl = url
+  }
+
+  async _send (payload) {
+    const { id, method, params } = [payload].flat()[0]
+
+    try {
+      return [{ id, result: await rpcMock(this.dummyUrl, method, params) }]
+    } catch (err) {
+      if (err instanceof RpcError) return [{ id, error: err.rpcError }]
+
+      throw err
+    }
+  }
+}
+
+jest.unstable_mockModule('ethers', () => ({ ...ethers, JsonRpcProvider: DummyJsonRpcProvider }))
+
+globalThis.fetch = async (url, init) => {
+  const { id, method, params } = JSON.parse(init.body)
+
+  let body
+
+  try {
+    body = { jsonrpc: '2.0', id, result: await bundlerMock(url, method, params) }
+  } catch (err) {
+    if (!(err instanceof RpcError)) throw err
+
+    body = { jsonrpc: '2.0', id, error: err.rpcError }
+  }
+
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+}
+
+const { JsonRpcProvider } = await import('ethers')
+const { WalletAccountEvm, WalletAccountReadOnlyEvm } = await import('@tetherto/wdk-wallet-evm')
+const { WalletAccountEvmErc4337, WalletAccountReadOnlyEvmErc4337 } = await import('@tetherto/wdk-wallet-evm-erc-4337')
+
+const {
+  default: ZerionProtocol,
+  ZerionApiClient,
+  ZerionApiError,
+  ZerionQuoteError,
+  ZerionErrorReason,
   AccountRequiredError,
-  BridgeError,
+  DisposalError,
   InvalidTokenError,
   MaximumFeeExceededError,
   NoSuchElementError,
   ProviderError,
   ProviderRequiredError,
   ReadOnlyAccountRequiredError,
-  SwapError,
   SwidgeError,
   SwidgeErrorReason,
   ValueError
-} from '@tetherto/wdk-wallet/protocols'
+} = await import('../index.js')
 
-import ZerionProtocol, { ZerionApiError, ZerionQuoteError } from '../index.js'
+const SEED = 'cook voyage document eight skate token alien guide drink uncle term abuse'
+const ACCOUNT_ADDRESS = '0x405005C7c4422390F4B334F64Cf20E0b767131d0'
+const SAFE_ADDRESS = '0x120Ac3c0B46fBAf2e8452A23BD61a2Da9B139551'
 
-const DUMMY_SEED = 'cook voyage document eight skate token alien guide drink uncle term abuse'
-const DUMMY_RPC_URL = 'https://mock-rpc-url.com'
+const API_KEY = 'dummy-api-key'
+const RPC_URL = 'https://dummy-rpc.url'
+const SECOND_RPC_URL = 'https://dummy-rpc-2.url'
+const BUNDLER_URL = 'https://dummy-bundler.url'
+const PAYMASTER_URL = 'https://dummy.pimlico.io/v2/1/rpc'
+const ZERION_URL = 'https://api.zerion.io'
 
-const DUMMY_USER_ADDRESS = '0xa460AEbce0d3A4BecAd8ccf9D6D4861296c503Bd'
-
-const DUMMY_TOKEN_IN = '0x9e6b38E072f624fdC4Fbaf7bB12a7D9e657435ce'
-const DUMMY_TOKEN_OUT = '0x73091d62F1F11DCb172530126E9630e327770e05'
-const DUMMY_TOKEN_OUT_BASE_ADDRESS = '0x' + '44'.repeat(20)
-const DUMMY_BRIDGE_TOKEN_SOURCE = '0x' + '11'.repeat(20)
-const DUMMY_BRIDGE_TOKEN_DESTINATION = '0x' + '22'.repeat(20)
-const DUMMY_UNKNOWN_TOKEN = '0x' + '33'.repeat(20)
-const DUMMY_ROUTER = '0xf90e98F3D8Dce44632E5020ABF2E122E0f99DFAb'
+const ENTRYPOINT = '0x0000000071727De22E5E9d8BAf0edAc6f37da032'
+const ROUTER = '0xf90e98F3D8Dce44632E5020ABF2E122E0f99DFAb'
+const TOKEN_IN = '0x9e6b38E072f624fdC4Fbaf7bB12a7D9e657435ce'
+const TOKEN_OUT = '0x73091d62F1F11DCb172530126E9630e327770e05'
+const TOKEN_OUT_ON_BASE = '0x4444444444444444444444444444444444444444'
+const BRIDGE_TOKEN = '0x1111111111111111111111111111111111111111'
+const BRIDGE_TOKEN_ON_BASE = '0x2222222222222222222222222222222222222222'
+const PAYMASTER_ADDRESS = '0x7777777777777777777777777777777777777777'
+const PAYMASTER_TOKEN = '0xdAC17F958D2ee523a2206206994597C13D831ec7'
 
 const DUMMY_SWAP_HASH = '0x' + 'ab'.repeat(32)
 const DUMMY_APPROVE_HASH = '0x' + 'cd'.repeat(32)
+const DUMMY_BUNDLE_HASH = '0x' + 'ef'.repeat(32)
+const DUMMY_BLOCK_HASH = '0x' + '11'.repeat(32)
 
 const encodeApprove = (spender, allowance) =>
   `0x095ea7b3${spender.slice(2).toLowerCase().padStart(64, '0')}${allowance.toString(16).padStart(64, '0')}`
 
-const DUMMY_APPROVE_DATA = encodeApprove(DUMMY_ROUTER, 10n ** 18n)
-
-// Production shape of a waived protocol fee: no denomination, no fiat value.
-const DUMMY_ZERO_PROTOCOL_FEE = { amount: { quantity: '0' }, base_percentage: 0.2, percentage: 0, included_in_rate: false }
-
-// Wallet modules can ship their own copy of @tetherto/wdk-wallet. These classes
-// mimic typed errors thrown by such a copy: same names, different identity.
-class WdkError extends Error {
-  constructor (message) {
-    super(message)
-    this.name = 'WdkError'
-  }
-}
-
-class DummyNestedNoSuchElementError extends WdkError {
-  constructor (message) {
-    super(message)
-    this.name = 'NoSuchElementError'
-  }
-}
-
-class DummyNestedProviderRequiredError extends WdkError {
-  constructor (message) {
-    super(message)
-    this.name = 'ProviderRequiredError'
-  }
-}
-
-const DUMMY_QUOTE_ERROR = { code: 'not_enough_input_asset_balance', hint: 'topup', message: 'Not enough balance' }
+// ---------------------------------------------------------------------------
+// Zerion API
+// ---------------------------------------------------------------------------
 
 const DUMMY_CHAINS = [
   { type: 'chains', id: 'ethereum', attributes: { external_id: '0x1', name: 'Ethereum', flags: { supports_trading: true, supports_bridge: true } } },
   { type: 'chains', id: 'base', attributes: { external_id: '0x2105', name: 'Base', flags: { supports_trading: true, supports_bridge: true } } },
-  { type: 'chains', id: 'solana', attributes: { external_id: 'solana', name: 'Solana', flags: { supports_trading: true, supports_bridge: true } } },
-  { type: 'chains', id: 'aurora', attributes: { external_id: '0x4e454152', name: 'Aurora', flags: { supports_trading: false, supports_bridge: false } } }
+  { type: 'chains', id: 'solana', attributes: { name: 'Solana', flags: { supports_trading: true, supports_bridge: true } } },
+  { type: 'chains', id: 'aurora', attributes: { external_id: '0x4e454152', name: 'Aurora', flags: { supports_trading: false, supports_bridge: false } } },
+  { type: 'chains', id: 'dummychain', attributes: { external_id: '0x539', name: 'Dummy Chain', flags: { supports_trading: true, supports_bridge: false } } }
 ]
 
-// Trading chains without a hard-coded native symbol: the first one has a native
-// asset known to the (mocked) api, the second one does not.
-const DUMMY_UNMAPPED_CHAIN = { type: 'chains', id: 'dummychain', attributes: { external_id: '0x539', name: 'Dummy Chain', flags: { supports_trading: true, supports_bridge: false } } }
-const DUMMY_GHOST_CHAIN = { type: 'chains', id: 'ghostchain', attributes: { external_id: '0x53a', name: 'Ghost Chain', flags: { supports_trading: true, supports_bridge: false } } }
-
-const DUMMY_ETH_FUNGIBLE = {
+const DUMMY_ETH = {
   type: 'fungibles',
   id: 'eth',
   attributes: {
-    symbol: 'ETH',
     name: 'Ethereum',
+    symbol: 'ETH',
     implementations: [
-      { chain_id: 'ethereum', address: null, decimals: 18 },
-      { chain_id: 'base', address: null, decimals: 18 }
+      { chain_id: 'ethereum', address: '', decimals: 18 },
+      { chain_id: 'base', address: '', decimals: 18 }
     ]
   }
 }
 
-const DUMMY_NATIVE_FUNGIBLE = {
+const DUMMY_DUMMY_NATIVE = {
   type: 'fungibles',
   id: 'dummy-native',
-  attributes: {
-    symbol: 'DMY',
-    name: 'Dummy Native',
-    implementations: [{ chain_id: 'dummychain', address: null, decimals: 18 }]
-  }
+  attributes: { name: 'Dummy Native', symbol: 'DMY', implementations: [{ chain_id: 'dummychain', address: null, decimals: 18 }] }
 }
 
-const DUMMY_TOKEN_IN_FUNGIBLE = {
+const DUMMY_TOKEN_IN = {
   type: 'fungibles',
   id: 'token-in-id',
-  attributes: {
-    symbol: 'TIN',
-    name: 'Token In',
-    implementations: [{ chain_id: 'ethereum', address: DUMMY_TOKEN_IN.toLowerCase(), decimals: 18 }]
-  }
+  attributes: { name: 'Token In', symbol: 'TIN', implementations: [{ chain_id: 'ethereum', address: TOKEN_IN.toLowerCase(), decimals: 18 }] }
 }
 
-const DUMMY_TOKEN_OUT_FUNGIBLE = {
+const DUMMY_TOKEN_OUT = {
   type: 'fungibles',
   id: 'token-out-id',
   attributes: {
-    symbol: 'TOUT',
     name: 'Token Out',
+    symbol: 'TOUT',
     implementations: [
-      { chain_id: 'ethereum', address: DUMMY_TOKEN_OUT.toLowerCase(), decimals: 6 },
-      { chain_id: 'base', address: DUMMY_TOKEN_OUT_BASE_ADDRESS, decimals: 6 }
+      { chain_id: 'ethereum', address: TOKEN_OUT.toLowerCase(), decimals: 6 },
+      { chain_id: 'base', address: TOKEN_OUT_ON_BASE, decimals: 6 }
     ]
   }
 }
 
-const DUMMY_BRIDGE_TOKEN_FUNGIBLE = {
+// A token whose Zerion fungible id has the form of an address.
+const DUMMY_BRIDGE_TOKEN = {
   type: 'fungibles',
-  id: 'asset-uuid',
+  id: BRIDGE_TOKEN,
   attributes: {
-    symbol: 'BRG',
     name: 'Bridge Token',
+    symbol: 'BRG',
     implementations: [
-      { chain_id: 'ethereum', address: DUMMY_BRIDGE_TOKEN_SOURCE, decimals: 18 },
-      { chain_id: 'base', address: DUMMY_BRIDGE_TOKEN_DESTINATION, decimals: 18 }
+      { chain_id: 'ethereum', address: BRIDGE_TOKEN, decimals: 18 },
+      { chain_id: 'base', address: BRIDGE_TOKEN_ON_BASE, decimals: 18 }
     ]
   }
 }
 
-const DUMMY_BY_IMPLEMENTATION = {
-  ethereum: DUMMY_ETH_FUNGIBLE,
-  dummychain: DUMMY_NATIVE_FUNGIBLE,
-  [`ethereum:${DUMMY_TOKEN_IN.toLowerCase()}`]: DUMMY_TOKEN_IN_FUNGIBLE,
-  [`ethereum:${DUMMY_TOKEN_OUT.toLowerCase()}`]: DUMMY_TOKEN_OUT_FUNGIBLE,
-  [`ethereum:${DUMMY_BRIDGE_TOKEN_SOURCE}`]: DUMMY_BRIDGE_TOKEN_FUNGIBLE
+const DUMMY_BASE_FEE_TOKEN = {
+  type: 'fungibles',
+  id: 'base-fee-token-id',
+  attributes: { name: 'Base Fee Token', symbol: 'BFT', implementations: [{ chain_id: 'base', address: '0x5555555555555555555555555555555555555555', decimals: 6 }] }
+}
+
+const DUMMY_PAYMASTER_TOKEN = {
+  type: 'fungibles',
+  id: 'paymaster-token-id',
+  attributes: {
+    name: 'Tether USD',
+    symbol: 'USDT',
+    implementations: [{ chain_id: 'ethereum', address: PAYMASTER_TOKEN.toLowerCase(), decimals: 6 }],
+    market_data: { price: 1 }
+  }
+}
+
+const DUMMY_FUNGIBLES_BY_IMPLEMENTATION = {
+  ethereum: DUMMY_ETH,
+  base: DUMMY_ETH,
+  dummychain: DUMMY_DUMMY_NATIVE,
+  [`ethereum:${TOKEN_IN.toLowerCase()}`]: DUMMY_TOKEN_IN,
+  [`ethereum:${TOKEN_OUT.toLowerCase()}`]: DUMMY_TOKEN_OUT,
+  [`base:${TOKEN_OUT_ON_BASE.toLowerCase()}`]: DUMMY_TOKEN_OUT,
+  [`ethereum:${BRIDGE_TOKEN}`]: DUMMY_BRIDGE_TOKEN,
+  [`ethereum:${PAYMASTER_TOKEN.toLowerCase()}`]: DUMMY_PAYMASTER_TOKEN
 }
 
 const DUMMY_FUNGIBLES_BY_ID = {
-  eth: DUMMY_ETH_FUNGIBLE,
-  'asset-uuid': DUMMY_BRIDGE_TOKEN_FUNGIBLE,
-  'token-in-id': DUMMY_TOKEN_IN_FUNGIBLE,
-  'token-out-id': DUMMY_TOKEN_OUT_FUNGIBLE,
-  [DUMMY_TOKEN_OUT.toLowerCase()]: DUMMY_TOKEN_OUT_FUNGIBLE
+  eth: DUMMY_ETH,
+  'token-in-id': DUMMY_TOKEN_IN,
+  'token-out-id': DUMMY_TOKEN_OUT,
+  'base-fee-token-id': DUMMY_BASE_FEE_TOKEN,
+  [BRIDGE_TOKEN]: DUMMY_BRIDGE_TOKEN
 }
 
-const DUMMY_FUNGIBLES_LIST = {
-  data: [DUMMY_ETH_FUNGIBLE, DUMMY_TOKEN_OUT_FUNGIBLE]
-}
+const DUMMY_TOP_FUNGIBLES = { links: { self: `${ZERION_URL}/v1/fungibles/` }, data: [DUMMY_ETH, DUMMY_TOKEN_OUT] }
 
-const DUMMY_SWAP_TRANSACTION = { to: DUMMY_ROUTER, value: 1_000n, data: '0x1234' }
-const DUMMY_APPROVE_TRANSACTION = { to: DUMMY_TOKEN_IN.toLowerCase(), value: 0n, data: DUMMY_APPROVE_DATA }
+const DUMMY_SWAP_FUNGIBLES = { links: { self: `${ZERION_URL}/v1/swap/fungibles/` }, data: [DUMMY_ETH, DUMMY_TOKEN_OUT] }
 
-const DUMMY_NETWORK_FEE = { type: 'network', amount: 10n ** 15n, token: 'eth', chain: 'ethereum', included: false, description: 'Network (gas) fee' }
-const DUMMY_PROTOCOL_FEE = { type: 'protocol', amount: 20_000_000n, token: 'token-out-id', chain: 'ethereum', included: true, description: 'Zerion protocol fee (0.8%)' }
+const DUMMY_NOT_FOUND = { errors: [{ title: 'not_found', detail: 'Fungible not found' }] }
 
-function makeQuote ({ approve = false, bridgeFee = false, error = null, executable = true, outputChain = 'ethereum' } = {}) {
+function makeQuote ({ from = ACCOUNT_ADDRESS, approve = false, bridgeFee = false, error, executable = true, outputChain = 'ethereum' } = {}) {
   return {
-    type: 'swap-quotes',
-    id: 'quote-1',
+    type: 'swap_quotes',
+    id: 'dummy-quote-id',
     attributes: {
-      liquidity_source: { id: 'aggregator-x', name: 'Aggregator X' },
+      liquidity_source: { id: 'dummy-aggregator', name: 'Dummy Aggregator' },
       input_amount: { quantity: '1', value: 100, usd_value: 100, currency: 'USD' },
       output_amount: { quantity: '2500', value: 99.5, usd_value: 99.5, currency: 'USD' },
       minimum_output_amount: { quantity: '2475', value: 98.5, usd_value: 98.5, currency: 'USD' },
@@ -202,36 +250,10 @@ function makeQuote ({ approve = false, bridgeFee = false, error = null, executab
       estimated_time_seconds: 30,
       ...(error ? { error } : {}),
       ...(executable
-        ? {
-            transaction_swap: {
-              evm: {
-                type: '0x2',
-                from: DUMMY_USER_ADDRESS,
-                to: DUMMY_ROUTER,
-                nonce: '5',
-                chain_id: '0x1',
-                gas: '210000',
-                value: '1000',
-                data: '0x1234'
-              }
-            }
-          }
+        ? { transaction_swap: { evm: { type: '0x2', from, to: ROUTER, nonce: '0x5', chain_id: '0x1', gas: '0x33450', value: '0x0', data: '0x1234' } } }
         : {}),
       ...(approve
-        ? {
-            transaction_approve: {
-              evm: {
-                type: '0x2',
-                from: DUMMY_USER_ADDRESS,
-                to: DUMMY_TOKEN_IN.toLowerCase(),
-                nonce: '5',
-                chain_id: '0x1',
-                gas: '60000',
-                value: '0',
-                data: DUMMY_APPROVE_DATA
-              }
-            }
-          }
+        ? { transaction_approve: { evm: { type: '0x2', from, to: TOKEN_IN.toLowerCase(), nonce: '0x5', chain_id: '0x1', gas: '0xea60', value: '0x0', data: encodeApprove(ROUTER, 10n ** 18n) } } }
         : {})
     },
     relationships: {
@@ -242,102 +264,350 @@ function makeQuote ({ approve = false, bridgeFee = false, error = null, executab
 }
 
 function jsonResponse (payload, status = 200) {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    headers: { get: () => null },
-    json: async () => payload
+  return new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
+}
+
+// Serves the Zerion API from the fixtures above; `quotes` is the body of the quote response.
+function zerionApi ({ quotes = { data: [makeQuote()] }, chains = { data: DUMMY_CHAINS }, byImplementation = DUMMY_FUNGIBLES_BY_IMPLEMENTATION, byId = DUMMY_FUNGIBLES_BY_ID } = {}) {
+  return async (url) => {
+    const { pathname, searchParams } = new URL(url)
+
+    if (pathname === '/v1/chains/') return jsonResponse(chains)
+
+    if (pathname === '/v1/swap/quotes/') return jsonResponse(quotes)
+
+    if (pathname === '/v1/swap/fungibles/') return jsonResponse(DUMMY_SWAP_FUNGIBLES)
+
+    if (pathname === '/v1/fungibles/') return jsonResponse(DUMMY_TOP_FUNGIBLES)
+
+    if (pathname === '/v1/fungibles/by-implementation') {
+      const fungible = byImplementation[searchParams.get('implementation')]
+
+      return fungible ? jsonResponse({ data: fungible }) : jsonResponse(DUMMY_NOT_FOUND, 404)
+    }
+
+    const fungible = byId[decodeURIComponent(pathname.slice('/v1/fungibles/'.length))]
+
+    return fungible ? jsonResponse({ data: fungible }) : jsonResponse(DUMMY_NOT_FOUND, 404)
   }
 }
 
-async function rejectionOf (promise) {
+const zerionRequest = (path) => [`${ZERION_URL}${path}`, {
+  method: 'GET',
+  headers: { accept: 'application/json', authorization: `Basic ${btoa(`${API_KEY}:`)}` },
+  signal: expect.any(AbortSignal)
+}]
+
+// ---------------------------------------------------------------------------
+// Nodes and bundlers
+// ---------------------------------------------------------------------------
+
+const DUMMY_BLOCK = {
+  number: '0x10',
+  hash: DUMMY_BLOCK_HASH,
+  parentHash: '0x' + '00'.repeat(32),
+  timestamp: '0x1',
+  nonce: '0x0000000000000000',
+  difficulty: '0x0',
+  gasLimit: '0x1c9c380',
+  gasUsed: '0x0',
+  miner: '0x' + '00'.repeat(20),
+  extraData: '0x',
+  baseFeePerGas: '0x3b9aca00',
+  transactions: []
+}
+
+function rpcTransaction (hash, { from = ACCOUNT_ADDRESS, to = ROUTER } = {}) {
+  return {
+    hash,
+    blockHash: null,
+    blockNumber: null,
+    transactionIndex: null,
+    from,
+    to,
+    value: '0x0',
+    nonce: '0x5',
+    gas: '0x33450',
+    maxFeePerGas: '0xb2d05e00',
+    maxPriorityFeePerGas: '0x3b9aca00',
+    input: '0x1234',
+    type: '0x2',
+    chainId: '0x1',
+    v: '0x0',
+    yParity: '0x0',
+    r: '0x' + '11'.repeat(32),
+    s: '0x' + '22'.repeat(32),
+    accessList: []
+  }
+}
+
+function rpcReceipt (hash, { status = '0x1', from = ACCOUNT_ADDRESS, to = ROUTER } = {}) {
+  return {
+    transactionHash: hash,
+    blockHash: DUMMY_BLOCK_HASH,
+    blockNumber: '0x10',
+    transactionIndex: '0x0',
+    from,
+    to,
+    contractAddress: null,
+    cumulativeGasUsed: '0x5208',
+    gasUsed: '0x5208',
+    effectiveGasPrice: '0x3b9aca00',
+    logs: [],
+    logsBloom: '0x' + '00'.repeat(256),
+    status,
+    type: '0x2'
+  }
+}
+
+const DUMMY_RPC_RESULTS = {
+  eth_chainId: '0x1',
+  eth_estimateGas: '0x33450',
+  eth_getTransactionCount: '0x5',
+  eth_getBlockByNumber: DUMMY_BLOCK,
+  eth_blockNumber: '0x12',
+  eth_maxPriorityFeePerGas: '0x3b9aca00',
+  eth_gasPrice: '0x77359400',
+  eth_getCode: '0x',
+  eth_call: '0x' + '00'.repeat(32),
+  eth_sendRawTransaction: (params) => ethers.Transaction.from(params[0]).to === ROUTER ? DUMMY_SWAP_HASH : DUMMY_APPROVE_HASH,
+  eth_getTransactionByHash: ([hash]) => rpcTransaction(hash),
+  eth_getTransactionReceipt: ([hash]) => rpcReceipt(hash)
+}
+
+// Answers json-rpc calls from DUMMY_RPC_RESULTS, with per-method overrides. An
+// answer is a value, or a function of the params (and url) that returns one or throws.
+function rpcAnswers (overrides = {}) {
+  const answers = { ...DUMMY_RPC_RESULTS, ...overrides }
+
+  return async (url, method, params) => {
+    const answer = answers[method]
+
+    if (answer === undefined) throw new Error(`Unexpected rpc call: ${method}`)
+
+    return typeof answer === 'function' ? answer(params, url) : answer
+  }
+}
+
+const DUMMY_BUNDLER_RESULTS = {
+  eth_estimateUserOperationGas: { preVerificationGas: '0xc350', verificationGasLimit: '0x30d40', callGasLimit: '0x186a0' },
+  eth_sendUserOperation: DUMMY_SWAP_HASH,
+  eth_getUserOperationByHash: null,
+  eth_getUserOperationReceipt: null,
+  pm_getPaymasterStubData: { paymaster: PAYMASTER_ADDRESS, paymasterData: '0x', paymasterVerificationGasLimit: '0x186a0', paymasterPostOpGasLimit: '0xc350' },
+  pm_getPaymasterData: { paymaster: PAYMASTER_ADDRESS, paymasterData: '0x' },
+  pimlico_getTokenQuotes: { quotes: [{ token: PAYMASTER_TOKEN, paymaster: PAYMASTER_ADDRESS, exchangeRate: '0xb2d05e00' }] }
+}
+
+function bundlerAnswers (overrides = {}) {
+  const answers = { ...DUMMY_BUNDLER_RESULTS, ...overrides }
+
+  return async (url, method, params) => {
+    const answer = answers[method]
+
+    if (answer === undefined) throw new Error(`Unexpected bundler call: ${method}`)
+
+    return typeof answer === 'function' ? answer(params, url) : answer
+  }
+}
+
+// A signer double for the ISignerEvm interface, for the failures that no released
+// wallet raises yet. It signs like the seed signer, until a given step fails.
+class DummySigner {
+  constructor (failure) {
+    this._wallet = ethers.Wallet.fromPhrase(SEED)
+    this._failure = failure
+  }
+
+  get address () { return this._wallet.address }
+
+  async getAddress () { return this._wallet.address }
+
+  async signTransaction (tx) { throw this._failure }
+
+  derive () { return this }
+
+  dispose () {}
+}
+
+const createProtocol = (account, config = {}) => new ZerionProtocol(account, { apiKey: API_KEY, fetch: zerionFetchMock, ...config })
+
+const TOKEN_OPTIONS = { fromToken: TOKEN_IN, toToken: TOKEN_OUT, fromTokenAmount: 10n ** 18n }
+
+const DUMMY_NETWORK_FEE = { type: 'network', amount: 630_000_000_000_000n, token: 'eth', chain: 'ethereum', included: false, description: 'Network (gas) fee' }
+const DUMMY_PROTOCOL_FEE = { type: 'protocol', amount: 20_000_000n, token: 'token-out-id', chain: 'ethereum', included: true, description: 'Zerion protocol fee (0.8%)' }
+
+// The token-paymaster mode of the erc-4337 account, as its configuration type defines it.
+const PAYMASTER_TOKEN_CONFIG = {
+  paymasterUrl: PAYMASTER_URL,
+  paymasterAddress: PAYMASTER_ADDRESS,
+  paymasterToken: { address: PAYMASTER_TOKEN }
+}
+
+const DUMMY_SUPPORTED_CHAINS = [
+  { id: 'ethereum', name: 'Ethereum', type: 'evm', nativeToken: 'ETH' },
+  { id: 'base', name: 'Base', type: 'evm', nativeToken: 'ETH' },
+  { id: 'solana', name: 'Solana', type: 'svm', nativeToken: 'SOL' },
+  { id: 'dummychain', name: 'Dummy Chain', type: 'evm', nativeToken: 'DMY' }
+]
+
+
+// The user operation that the erc-4337 account asks the bundler to estimate for the
+// approval and the swap of makeQuote({ approve: true }), as abstractionkit builds it.
+const BATCH_CALL_DATA = '0x541d63c800000000000000000000000038869bf66a61cf6bdb996a6ae40d5853fd43b52600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000001448d80ff0a000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000f0009e6b38e072f624fdc4fbaf7bb12a7d9e657435ce00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000044095ea7b3000000000000000000000000f90e98f3d8dce44632e5020abf2e122e0f99dfab0000000000000000000000000000000000000000000000000de0b6b3a764000000f90e98f3d8dce44632e5020abf2e122e0f99dfab0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000212340000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'
+const SAFE_FACTORY = '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67'
+const SAFE_FACTORY_DATA = '0x1688f0b900000000000000000000000029fcb43b46531bca003ddc8fcb67ffe91900c762000000000000000000000000000000000000000000000000000000000000006069b348339eea4ed93f9d11931c3b894c8f9d8c7663a053024b11cb7eb4e5a1f600000000000000000000000000000000000000000000000000000000000001e4b63e800d000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000010000000000000000000000002dd68b007b46fbe91b9a7c3eda5a7a1063cb5b47000000000000000000000000000000000000000000000000000000000000014000000000000000000000000075cf11467937ce3f2f357ce24ffc3dbf8fd5c2260000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000405005c7c4422390f4b334f64cf20e0b767131d000000000000000000000000000000000000000000000000000000000000000648d0dc49f0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000075cf11467937ce3f2f357ce24ffc3dbf8fd5c2260000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'
+const DUMMY_OPERATION_SIGNATURE = '0xffffffffffffffffffffffff47003599ffa7e9198f321afa774e34a12a959844efd6363b88896e9c24ed33cf4e1be876ef123a3c4467e7d451511434039539699f2baa2f44955fa3d1c1c6d81c'
+
+const ESTIMATED_BATCH_OPERATION = {
+  sender: SAFE_ADDRESS,
+  nonce: '0x0',
+  callData: BATCH_CALL_DATA,
+  callGasLimit: '0x0',
+  verificationGasLimit: '0x0',
+  preVerificationGas: '0x0',
+  maxFeePerGas: '0x0',
+  maxPriorityFeePerGas: '0x0',
+  signature: DUMMY_OPERATION_SIGNATURE,
+  factory: SAFE_FACTORY,
+  factoryData: SAFE_FACTORY_DATA,
+  paymaster: null,
+  paymasterVerificationGasLimit: null,
+  paymasterPostOpGasLimit: null,
+  paymasterData: null
+}
+
+// The transactions that the seed account signs for the swap and the exact approval of
+// makeQuote(), with the answers of DUMMY_RPC_RESULTS (nonce 5, 3 gwei, 210,000 or 50,000 gas).
+const SIGNED_SWAP = '0x02f86d0105843b9aca0084b2d05e008303345094f90e98f3d8dce44632e5020abf2e122e0f99dfab80821234c080a02e60a28b8245ae54e39499cf2b4befb4b75dd7129e2f65a00292c68ef4ad4cf5a07e7e7459a20a5f9d23ce6c48b22e50cc174a75f502f33e80b42a45974e4f9e02'
+const SIGNED_APPROVE = '0x02f8af0105843b9aca0084b2d05e0082c350949e6b38e072f624fdc4fbaf7bb12a7d9e657435ce80b844095ea7b3000000000000000000000000f90e98f3d8dce44632e5020abf2e122e0f99dfab0000000000000000000000000000000000000000000000000de0b6b3a7640000c001a063ba09945f30c26fff5548cef6072d8cbb68e182e63bd6e194c45081f24b6cf4a011c24f03968af1b144a876a1625fa3cfe1e6ac41b75de5111312f0107c2d62f6'
+// The user operation that the erc-4337 account signs and sends for the same batch.
+const SENT_BATCH_OPERATION = {
+  sender: SAFE_ADDRESS,
+  nonce: '0x0',
+  callData: BATCH_CALL_DATA,
+  callGasLimit: '0x186a0',
+  verificationGasLimit: '0x3e418',
+  preVerificationGas: '0xc350',
+  maxFeePerGas: '0x8f0d1800',
+  maxPriorityFeePerGas: '0x47868c00',
+  signature: '0x000000000000000000000000f9685aa93e3df9e1b57183cff443cef64ec5f586b716f7baae13e39c4de926791415c3f5c9cce4f41bf8e0b4b5f44d49c922f39189d20fa81dba3216d3217b371b',
+  factory: SAFE_FACTORY,
+  factoryData: SAFE_FACTORY_DATA,
+  paymaster: null,
+  paymasterVerificationGasLimit: null,
+  paymasterPostOpGasLimit: null,
+  paymasterData: null
+}
+
+function thrownBy (fn) {
   try {
-    await promise
+    fn()
   } catch (err) {
     return err
   }
 
-  throw new Error('Expected the promise to reject.')
+  throw new Error('Expected the function to throw.')
 }
 
 describe('ZerionProtocol', () => {
-  let account,
-      protocol,
-      fetchMock,
-      chainsResponse,
-      quotesResponse,
-      quotesRequests
+  const accounts = []
 
-  const getNetworkMock = jest.fn()
-  const getTransactionReceiptMock = jest.fn()
-  const getTransactionMock = jest.fn()
+  const track = (account) => {
+    accounts.push(account)
 
-  const createProtocol = (acc, config = {}) => new ZerionProtocol(acc, { apiKey: 'zk_test_key', fetch: fetchMock, ...config })
+    return account
+  }
 
-  const sameChainOptions = { fromToken: DUMMY_TOKEN_IN, toToken: DUMMY_TOKEN_OUT, fromTokenAmount: 10n ** 18n }
+  const evmAccount = (config = { provider: RPC_URL }) => track(new WalletAccountEvm(SEED, "0'/0/0", config))
+
+  const erc4337Account = (config = { useNativeCoins: true }) => track(new WalletAccountEvmErc4337(SEED, "0'/0/0", {
+    chainId: 1,
+    provider: RPC_URL,
+    bundlerUrl: BUNDLER_URL,
+    safeModulesVersion: '0.3.0',
+    ...config
+  }))
 
   beforeEach(() => {
-    getNetworkMock.mockReset().mockResolvedValue({ chainId: 1n })
-    getTransactionReceiptMock.mockReset()
-    getTransactionMock.mockReset().mockResolvedValue({ hash: DUMMY_SWAP_HASH })
+    rpcMock.mockImplementation(rpcAnswers())
+    bundlerMock.mockImplementation(bundlerAnswers())
+    zerionFetchMock.mockImplementation(zerionApi())
+  })
 
-    chainsResponse = { data: DUMMY_CHAINS }
-    quotesResponse = { data: [makeQuote()] }
-    quotesRequests = []
+  afterEach(() => {
+    for (const account of accounts.splice(0)) account.dispose?.()
 
-    fetchMock = jest.fn(async (url) => {
-      const parsed = new URL(url)
+    jest.clearAllMocks()
+  })
 
-      if (parsed.pathname === '/v1/chains/') return jsonResponse(chainsResponse)
+  describe('constructor', () => {
+    test('should throw if the configuration has neither an API key nor a client', () => {
+      const error = thrownBy(() => new ZerionProtocol(undefined, { fetch: zerionFetchMock }))
 
-      if (parsed.pathname === '/v1/swap/quotes/') {
-        quotesRequests.push(parsed)
-        return jsonResponse(quotesResponse)
-      }
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: "A Zerion API key is required (config.apiKey). Get one at 'https://dashboard.zerion.io'." })
+    })
 
-      if (parsed.pathname === '/v1/swap/fungibles/') return jsonResponse(DUMMY_FUNGIBLES_LIST)
+    test.each([
+      ['maxNetworkFeeBps', -5],
+      ['maxNetworkFeeBps', Number.NaN],
+      ['maxNetworkFeeBps', Number.POSITIVE_INFINITY],
+      ['maxProtocolFeeBps', -1n]
+    ])('should throw if %s is %p', (name, value) => {
+      const error = thrownBy(() => createProtocol(undefined, { [name]: value }))
 
-      if (parsed.pathname === '/v1/fungibles/by-implementation') {
-        const implementation = parsed.searchParams.get('implementation')
-        const fungible = DUMMY_BY_IMPLEMENTATION[implementation]
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: `The '${name}' option must be a finite, non-negative number or a non-negative bigint.` })
+    })
 
-        if (!fungible) return jsonResponse({ errors: [{ title: 'not_found', detail: 'Fungible not found' }] }, 404)
+    test.each([-1, 100, Number.NaN])('should throw if slippagePercent is %p', (slippagePercent) => {
+      const error = thrownBy(() => createProtocol(undefined, { slippagePercent }))
 
-        return jsonResponse({ data: fungible })
-      }
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: "The 'slippagePercent' option must be a finite number from 0 up to (not including) 100." })
+    })
 
-      if (parsed.pathname === '/v1/fungibles/') return jsonResponse(DUMMY_FUNGIBLES_LIST)
+    test.each([
+      ['approvalPollIntervalMs', -1],
+      ['approvalTimeoutMs', Number.NaN]
+    ])('should throw if %s is %p', (name, value) => {
+      const error = thrownBy(() => createProtocol(undefined, { [name]: value }))
 
-      if (parsed.pathname.startsWith('/v1/fungibles/')) {
-        const id = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop())
-        const fungible = DUMMY_FUNGIBLES_BY_ID[id]
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: `The '${name}' option must be a finite number of milliseconds, 0 or more.` })
+    })
 
-        if (!fungible) return jsonResponse({ errors: [{ title: 'not_found', detail: 'Fungible not found' }] }, 404)
+    test.each([
+      [{ timeoutMs: 0 }, "The 'timeoutMs' option must be a finite number of milliseconds above 0."],
+      [{ maxRetries: -1 }, "The 'maxRetries' option must be a non-negative integer."],
+      [{ retryDelayMs: -1 }, "The 'retryDelayMs' option must be a finite number of milliseconds, 0 or more."]
+    ])('should throw if the client option %p is not valid', (option, message) => {
+      const error = thrownBy(() => createProtocol(undefined, option))
 
-        return jsonResponse({ data: fungible })
-      }
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message })
+    })
 
-      throw new Error(`Unexpected url: ${url}`)
+    test('should send every request through a given client', async () => {
+      const CLIENT_FETCH = jest.fn(zerionApi())
+
+      const protocol = new ZerionProtocol(undefined, { client: new ZerionApiClient({ apiKey: API_KEY, fetch: CLIENT_FETCH }) })
+
+      const chains = await protocol.getSupportedChains()
+
+      expect(chains).toEqual(DUMMY_SUPPORTED_CHAINS)
+      expect(CLIENT_FETCH).toHaveBeenCalledWith(...zerionRequest('/v1/chains/'))
+      expect(zerionFetchMock).not.toHaveBeenCalled()
     })
   })
 
-  describe('with WalletAccountEvm', () => {
-    beforeEach(() => {
-      account = new WalletAccountEvm(DUMMY_SEED, "0'/0/0", { provider: DUMMY_RPC_URL })
-
-      account._provider = { getNetwork: getNetworkMock }
-      account.getAddress = jest.fn().mockResolvedValue(DUMMY_USER_ADDRESS)
-      account.getTransactionReceipt = getTransactionReceiptMock
-      account.getTransaction = getTransactionMock
-      account.quoteSendTransaction = jest.fn().mockResolvedValue({ fee: 10n ** 15n })
-      account.sendTransaction = jest.fn().mockResolvedValue({ hash: DUMMY_SWAP_HASH, fee: 12_345n })
-
-      protocol = createProtocol(account)
-    })
-
-    describe('quoteSwidge', () => {
+  describe('quoteSwidge', () => {
+    describe('with a standard account', () => {
       test('should quote a same-chain swap', async () => {
-        const quote = await protocol.quoteSwidge(sameChainOptions)
+        const protocol = createProtocol(evmAccount())
+
+        const quote = await protocol.quoteSwidge(TOKEN_OPTIONS)
 
         expect(quote).toEqual({
           fromTokenAmount: 10n ** 18n,
@@ -346,1365 +616,1565 @@ describe('ZerionProtocol', () => {
           fees: [DUMMY_NETWORK_FEE, DUMMY_PROTOCOL_FEE],
           estimatedDuration: 30
         })
-
-        const request = quotesRequests[0]
-
-        expect(request.searchParams.get('from')).toBe(DUMMY_USER_ADDRESS)
-        expect(request.searchParams.get('to')).toBe(DUMMY_USER_ADDRESS)
-        expect(request.searchParams.get('input[chain_id]')).toBe('ethereum')
-        expect(request.searchParams.get('input[fungible_id]')).toBe('token-in-id')
-        expect(request.searchParams.get('input[amount]')).toBe('1')
-        expect(request.searchParams.get('output[chain_id]')).toBe('ethereum')
-        expect(request.searchParams.get('output[fungible_id]')).toBe('token-out-id')
-        expect(request.searchParams.get('slippage_percent')).toBeNull()
-        expect(account.quoteSendTransaction).toHaveBeenCalledWith(DUMMY_SWAP_TRANSACTION, undefined)
+        expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest(
+          `/v1/swap/quotes/?from=${ACCOUNT_ADDRESS}&to=${ACCOUNT_ADDRESS}&input%5Bchain_id%5D=ethereum&input%5Bfungible_id%5D=token-in-id&input%5Bamount%5D=1&output%5Bchain_id%5D=ethereum&output%5Bfungible_id%5D=token-out-id`
+        ))
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_estimateGas', [{ from: ACCOUNT_ADDRESS.toLowerCase(), to: ROUTER.toLowerCase(), value: '0x0', data: '0x1234' }])
       })
 
-      test('should quote the approval through the wallet when the input token is not approved', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
+      test('should quote with a read-only account', async () => {
+        const protocol = createProtocol(track(new WalletAccountReadOnlyEvm(ACCOUNT_ADDRESS, { provider: RPC_URL })))
 
-        const quote = await protocol.quoteSwidge(sameChainOptions)
+        const quote = await protocol.quoteSwidge(TOKEN_OPTIONS)
 
-        expect(account.quoteSendTransaction).toHaveBeenCalledTimes(1)
-        expect(account.quoteSendTransaction).toHaveBeenCalledWith(DUMMY_APPROVE_TRANSACTION, undefined)
-        expect(quote.fees[0]).toEqual({ ...DUMMY_NETWORK_FEE, amount: 2n * 10n ** 15n })
+        expect(quote).toEqual({
+          fromTokenAmount: 10n ** 18n,
+          toTokenAmount: 2_500_000_000n,
+          toTokenAmountMin: 2_475_000_000n,
+          fees: [DUMMY_NETWORK_FEE, DUMMY_PROTOCOL_FEE],
+          estimatedDuration: 30
+        })
       })
 
-      test('should omit a waived protocol fee reported without a denomination', async () => {
-        const quote = makeQuote()
-        quote.attributes.protocol_fee = DUMMY_ZERO_PROTOCOL_FEE
-        quotesResponse = { data: [quote] }
-        protocol = createProtocol(account, { maxProtocolFeeBps: 1 })
+      test('should quote the approval with the wallet and the swap with the estimate of Zerion', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
 
-        const result = await protocol.quoteSwidge(sameChainOptions)
+        const protocol = createProtocol(evmAccount())
 
-        expect(result.fees).toEqual([DUMMY_NETWORK_FEE])
+        const quote = await protocol.quoteSwidge(TOKEN_OPTIONS)
+
+        expect(quote.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 1_630_000_000_000_000n }, DUMMY_PROTOCOL_FEE])
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_estimateGas', [{
+          from: ACCOUNT_ADDRESS.toLowerCase(),
+          to: TOKEN_IN.toLowerCase(),
+          value: '0x0',
+          data: encodeApprove(ROUTER, 10n ** 18n)
+        }])
+        expect(rpcMock).not.toHaveBeenCalledWith(RPC_URL, 'eth_estimateGas', [{ from: ACCOUNT_ADDRESS.toLowerCase(), to: ROUTER.toLowerCase(), value: '0x0', data: '0x1234' }])
       })
 
-      test('should apply no fee caps to quotes', async () => {
-        protocol = createProtocol(account, { maxNetworkFeeBps: 0, maxProtocolFeeBps: 0 })
+      test('should throw if a quote with an approval has no network fee estimate for the swap', async () => {
+        const QUOTE = makeQuote({ approve: true })
+        delete QUOTE.attributes.network_fee
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        const quote = await protocol.quoteSwidge(sameChainOptions)
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.INVALID_RESPONSE,
+          status: 200,
+          message: 'The executable quote has no network fee estimate for the swap that follows the approval.'
+        })
+      })
+
+      test('should denominate the network fee in the native coin when the quote names no fee token', async () => {
+        const QUOTE = makeQuote()
+        delete QUOTE.attributes.network_fee.fungible
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
+
+        const quote = await createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
         expect(quote.fees).toEqual([DUMMY_NETWORK_FEE, DUMMY_PROTOCOL_FEE])
-        await expect(protocol.swidge(sameChainOptions)).rejects.toThrow(MaximumFeeExceededError)
       })
 
-      test('should keep a zero fee that carries a denomination', async () => {
-        const quote = makeQuote()
-        quote.attributes.protocol_fee.amount = { quantity: '0', usd_value: 0 }
-        quotesResponse = { data: [quote] }
+      test('should omit a waived protocol fee that has no token', async () => {
+        const QUOTE = makeQuote()
+        QUOTE.attributes.protocol_fee = { amount: { quantity: '0' }, base_percentage: 0.2, percentage: 0, included_in_rate: false }
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        const result = await protocol.quoteSwidge(sameChainOptions)
+        const quote = await createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
-        expect(result.fees[1]).toEqual({ ...DUMMY_PROTOCOL_FEE, amount: 0n })
+        expect(quote.fees).toEqual([DUMMY_NETWORK_FEE])
       })
 
-      test('should select the first executable quote', async () => {
-        quotesResponse = { data: [makeQuote({ executable: false, error: DUMMY_QUOTE_ERROR }), makeQuote()] }
+      test('should keep a zero fee that has a token', async () => {
+        const QUOTE = makeQuote()
+        QUOTE.attributes.protocol_fee.amount = { quantity: '0', value: 0, usd_value: 0, currency: 'USD' }
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        const quote = await protocol.quoteSwidge(sameChainOptions)
+        const quote = await createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
-        expect(quote.toTokenAmount).toBe(2_500_000_000n)
+        expect(quote.fees).toEqual([DUMMY_NETWORK_FEE, { ...DUMMY_PROTOCOL_FEE, amount: 0n }])
       })
 
-      test.each(['output_amount', 'minimum_output_amount'])('should reject executable quotes missing %s', async (field) => {
-        const quote = makeQuote()
-        delete quote.attributes[field]
-        quotesResponse = { data: [quote] }
+      test('should denominate a protocol fee without a token in the native coin of the source chain', async () => {
+        const QUOTE = makeQuote()
+        QUOTE.attributes.protocol_fee = { amount: { quantity: '0.0001', value: 0.25, usd_value: 0.25, currency: 'USD' }, base_percentage: 0.25, percentage: 0.25, included_in_rate: false }
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
+        const quote = await createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(ZerionApiError)
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.code).toBe('invalid_response')
-        expect(error.reason).toBe('invalid_response')
+        expect(quote.fees).toEqual([DUMMY_NETWORK_FEE, {
+          type: 'protocol',
+          amount: 100_000_000_000_000n,
+          token: 'eth',
+          chain: 'ethereum',
+          included: false,
+          description: 'Zerion protocol fee (0.25%)'
+        }])
       })
 
-      test('should reject invalid executable output amounts', async () => {
-        const quote = makeQuote()
-        quote.attributes.minimum_output_amount.quantity = 'not-a-number'
-        quotesResponse = { data: [quote] }
+      test('should throw if a bridge fee has no token', async () => {
+        const QUOTE = makeQuote({ bridgeFee: true })
+        delete QUOTE.attributes.bridge_fee.fungible
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toThrow('invalid output amount')
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.INVALID_RESPONSE, message: 'The bridge fee of the quote has no token.' })
       })
 
-      test('should reject inconsistent executable output amounts', async () => {
-        const quote = makeQuote()
-        quote.attributes.minimum_output_amount.quantity = '9999'
-        quotesResponse = { data: [quote] }
+      test('should throw if the token of a fee has no deployment on the route', async () => {
+        const QUOTE = makeQuote()
+        QUOTE.attributes.protocol_fee.fungible.id = 'dummy-native'
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] }, byId: { ...DUMMY_FUNGIBLES_BY_ID, 'dummy-native': DUMMY_DUMMY_NATIVE } }))
 
-        await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toThrow('inconsistent output amounts')
-      })
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
-      test.each([429, 503])('should propagate fee-token lookup failures with status %s', async (status) => {
-        const quote = makeQuote()
-        quote.attributes.network_fee.fungible.id = 'fee-token'
-        quotesResponse = { data: [quote] }
-
-        jest.spyOn(protocol._client, 'getFungible').mockRejectedValue(new ZerionApiError('api_error', 'Try again', status))
-
-        await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toMatchObject({ status })
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.INVALID_RESPONSE,
+          message: "The reported fee token ('dummy-native') has no implementation on the quoted route."
+        })
       })
 
       test.each([
-        ['from', DUMMY_ROUTER, 'different sender'],
-        ['chain_id', '0x2105', 'different chain'],
-        ['to', 'invalid-target', 'invalid swap transaction target'],
-        ['data', 'not-hex', 'invalid swap transaction data']
-      ])('should reject an executable transaction with invalid %s', async (field, value, message) => {
-        const quote = makeQuote()
-        quote.attributes.transaction_swap.evm[field] = value
-        quotesResponse = { data: [quote] }
+        ['protocol_fee', 'abc', "The Zerion API returned an invalid protocol fee ('abc')."],
+        ['output_amount', '1e5', "The Zerion API returned an invalid output amount ('1e5')."],
+        ['minimum_output_amount', '-1', "The Zerion API returned an invalid minimum output amount ('-1')."]
+      ])('should throw if the %s quantity is %p', async (field, quantity, message) => {
+        const QUOTE = makeQuote()
+        const block = field === 'protocol_fee' ? QUOTE.attributes.protocol_fee.amount : QUOTE.attributes[field]
+        block.quantity = quantity
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(ZerionApiError)
-        expect(error.message).toContain(message)
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.INVALID_RESPONSE, status: 200, message })
       })
 
-      test('should reject a reported fee after deterministic lookup misses', async () => {
-        const quote = makeQuote()
-        quote.attributes.network_fee.fungible.id = 'fee-token'
-        quotesResponse = { data: [quote] }
+      test.each([
+        ['an output of zero', '0', '0'],
+        ['a minimum output above the output', '2500', '2501']
+      ])('should throw if the quote has %s', async (_, output, minimum) => {
+        const QUOTE = makeQuote()
+        QUOTE.attributes.output_amount.quantity = output
+        QUOTE.attributes.minimum_output_amount.quantity = minimum
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        jest.spyOn(protocol._client, 'getFungible').mockRejectedValue(new ZerionApiError('not_found', 'Missing', 404))
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
-        await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toThrow('fee token')
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.INVALID_RESPONSE, message: 'The executable quote contains inconsistent output amounts.' })
       })
 
-      test('should reject a reported fee without a fungible denomination', async () => {
-        const quote = makeQuote()
-        delete quote.attributes.protocol_fee.fungible
-        quotesResponse = { data: [quote] }
+      test('should throw if the quote spends another input amount than the request', async () => {
+        const QUOTE = makeQuote()
+        QUOTE.attributes.input_amount.quantity = '5'
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toThrow('missing its fungible denomination')
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.INVALID_RESPONSE,
+          message: 'The quote spends 5000000000000000000 base units of the input token instead of the requested 1000000000000000000.'
+        })
       })
 
-      test('should send the api key as basic auth', async () => {
-        await protocol.quoteSwidge(sameChainOptions)
+      test('should throw if the swap of a token sends native value that the quote does not account for', async () => {
+        const QUOTE = makeQuote()
+        QUOTE.attributes.transaction_swap.evm.value = '0xde0b6b3a7640000'
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        const [, init] = fetchMock.mock.calls[0]
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
-        expect(init.headers.authorization).toBe(`Basic ${Buffer.from('zk_test_key:').toString('base64')}`)
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.INVALID_RESPONSE,
+          message: 'The swap transaction sends 1000000000000000000 wei, more than the 0 wei that the quote accounts for.'
+        })
       })
 
-      test('should resolve native sentinels to the chain base asset', async () => {
-        await protocol.quoteSwidge({ ...sameChainOptions, fromToken: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE' })
+      test('should accept a swap of the native coin that sends the input amount plus the native fees of the quote', async () => {
+        const QUOTE = makeQuote()
+        QUOTE.attributes.protocol_fee.fungible.id = 'eth'
+        QUOTE.attributes.protocol_fee.amount.quantity = '0.01'
+        QUOTE.attributes.transaction_swap.evm.value = (10n ** 18n + 10n ** 16n).toString()
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        expect(quotesRequests[0].searchParams.get('input[fungible_id]')).toBe('eth')
+        const quote = await createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, fromToken: 'native' })
+
+        expect(quote.fees).toEqual([DUMMY_NETWORK_FEE, { ...DUMMY_PROTOCOL_FEE, amount: 10n ** 16n, token: 'eth' }])
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_estimateGas', [{ from: ACCOUNT_ADDRESS.toLowerCase(), to: ROUTER.toLowerCase(), value: '0xe043da617250000', data: '0x1234' }])
       })
 
-      test('should forward the slippage option in percent', async () => {
-        await protocol.quoteSwidge({ ...sameChainOptions, slippage: 0.005 })
+      test('should throw if a swap of the native coin sends more than the input amount plus the native fees of the quote', async () => {
+        const QUOTE = makeQuote()
+        QUOTE.attributes.transaction_swap.evm.value = (10n ** 18n + 1n).toString()
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        expect(quotesRequests[0].searchParams.get('slippage_percent')).toBe('0.5')
+        const promise = createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, fromToken: 'native' })
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.INVALID_RESPONSE,
+          message: 'The swap transaction sends 1000000000000000001 wei, more than the 1000000000000000000 wei that the quote accounts for.'
+        })
       })
 
-      test('should fall back to the configured default slippage', async () => {
-        protocol = createProtocol(account, { slippagePercent: 2 })
+      test.each([
+        ['an invalid target', { to: '0x1234' }, 'The executable quote contains an invalid swap transaction target.'],
+        ['another sender', { from: TOKEN_OUT }, 'The executable quote contains a swap transaction for a different sender.'],
+        ['another chain', { chain_id: '0x2105' }, 'The executable quote contains a swap transaction for a different chain.'],
+        ['invalid data', { data: '0x123' }, 'The executable quote contains invalid swap transaction data.'],
+        ['an invalid value', { value: '-1' }, 'The executable quote contains an invalid swap transaction value.']
+      ])('should throw if the swap transaction has %s', async (_, fields, message) => {
+        const QUOTE = makeQuote()
+        Object.assign(QUOTE.attributes.transaction_swap.evm, fields)
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        await protocol.quoteSwidge(sameChainOptions)
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
-        expect(quotesRequests[0].searchParams.get('slippage_percent')).toBe('2')
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.INVALID_RESPONSE, message })
       })
 
-      test.each([1, -0.1, Number.NaN, '0.01'])('should reject the invalid slippage option %s', async (slippage) => {
-        await expect(protocol.quoteSwidge({ ...sameChainOptions, slippage })).rejects.toThrow(ValueError)
+      test.each([
+        ['another token', { to: TOKEN_OUT }, 'The approval transaction does not target the expected input token.'],
+        ['native value', { value: '0x1' }, 'The approval transaction must not transfer native value.'],
+        ['another call', { data: '0x12345678' }, 'The approval transaction does not contain a valid ERC-20 approve call.'],
+        ['another spender', { data: encodeApprove(TOKEN_OUT, 10n ** 18n) }, 'The approval transaction authorizes an unexpected spender.'],
+        ['an amount below the input', { data: encodeApprove(ROUTER, 10n ** 18n - 1n) }, 'The approval transaction amount is below the quoted input amount.']
+      ])('should throw if the approval has %s', async (_, fields, message) => {
+        const QUOTE = makeQuote({ approve: true })
+        Object.assign(QUOTE.attributes.transaction_approve.evm, fields)
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
+
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.INVALID_RESPONSE, message })
       })
 
-      test('should reject exact-output operations', async () => {
-        const error = await rejectionOf(protocol.quoteSwidge({ fromToken: DUMMY_TOKEN_IN, toToken: DUMMY_TOKEN_OUT, toTokenAmount: 1_000_000n }))
+      test('should throw if the quote has an approval for the native coin', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
 
-        expect(error).toBeInstanceOf(ValueError)
-        expect(error.message).toContain('exact-input')
+        const promise = createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, fromToken: 'native' })
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.INVALID_RESPONSE, message: 'The approval transaction does not target the expected input token.' })
       })
 
-      test.each([Number.MAX_SAFE_INTEGER + 1, 1.5, '1'])('should reject the invalid input amount %s', async (amount) => {
-        const error = await rejectionOf(protocol.quoteSwidge({ ...sameChainOptions, fromTokenAmount: amount }))
+      test('should throw if the chains of the quote are not the chains of the request', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ outputChain: 'base' })] } }))
 
-        expect(error).toBeInstanceOf(ValueError)
-        expect(error.message).toContain('safe integer')
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.INVALID_RESPONSE,
+          message: 'The executable quote returned mismatched source or destination chain metadata.'
+        })
       })
 
-      test('should require a positive input amount', async () => {
-        await expect(protocol.quoteSwidge({ ...sameChainOptions, fromTokenAmount: 0n })).rejects.toThrow('must be positive')
-        await expect(protocol.quoteSwidge({ fromToken: DUMMY_TOKEN_IN, toToken: DUMMY_TOKEN_OUT })).rejects.toThrow("'fromTokenAmount' option is required")
+      test('should apply no fee caps and no minimum output', async () => {
+        const protocol = createProtocol(evmAccount(), { maxNetworkFeeBps: 0, maxProtocolFeeBps: 0 })
+
+        const quote = await protocol.quoteSwidge({ ...TOKEN_OPTIONS, minAmountOut: 10n ** 30n })
+
+        expect(quote.fees).toEqual([DUMMY_NETWORK_FEE, DUMMY_PROTOCOL_FEE])
       })
 
-      test('should reject unknown tokens', async () => {
-        const error = await rejectionOf(protocol.quoteSwidge({ ...sameChainOptions, fromToken: DUMMY_UNKNOWN_TOKEN }))
+      test('should select the first executable quote', async () => {
+        const QUOTES = [makeQuote({ executable: false }), makeQuote({ error: { code: 'unspecified', hint: 'unspecified' } }), makeQuote()]
+        QUOTES[2].attributes.output_amount.quantity = '2600'
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: QUOTES } }))
 
-        expect(error).toBeInstanceOf(InvalidTokenError)
-        expect(error.message).toContain('not known to Zerion')
+        const quote = await createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        expect(quote.toTokenAmount).toBe(2_600_000_000n)
       })
 
-      test('should reject tokens without an implementation on the destination chain', async () => {
-        const error = await rejectionOf(protocol.quoteSwidge({ ...sameChainOptions, toToken: 'token-in-id', toChain: 'base' }))
+      test('should throw if Zerion returns no quote', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [] } }))
 
-        expect(error).toBeInstanceOf(InvalidTokenError)
-        expect(error.message).toContain("no implementation on chain ('base')")
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionQuoteError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.NO_ROUTE_FOUND, message: 'No routes available for the requested pair.' })
       })
 
-      test.each(['unknownchain', 999_999, '0xdead'])('should reject the unknown destination chain %s', async (toChain) => {
-        await expect(protocol.quoteSwidge({ ...sameChainOptions, toChain })).rejects.toThrow(ValueError)
+      test.each([
+        ['not_enough_input_asset_balance', SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE, 'topup'],
+        ['not_enough_base_asset_balance', SwidgeErrorReason.INSUFFICIENT_BALANCE, 'topup'],
+        ['unspecified', ZerionErrorReason.NO_ROUTE_FOUND, 'unspecified']
+      ])('should throw a quote error if no quote is executable (%s)', async (code, reason, hint) => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ executable: false, error: { code, hint, message: 'Dummy quote error' } })] } }))
+
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionQuoteError)
+        await expect(promise).rejects.toMatchObject({ reason, code, hint, message: 'Dummy quote error' })
       })
 
-      test('should throw when the api rejects the request', async () => {
-        fetchMock.mockResolvedValue(jsonResponse({ errors: [{ title: 'unauthenticated', detail: 'Invalid api key' }] }, 401))
+      test('should throw a quote error without a message if Zerion gives none', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ executable: false })] } }))
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(ZerionApiError)
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('UNAUTHORIZED')
-        expect(error.code).toBe('unauthenticated')
-        expect(error.status).toBe(401)
+        await expect(promise).rejects.toBeInstanceOf(ZerionQuoteError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.NO_ROUTE_FOUND, message: 'No executable quote available for the requested pair.' })
       })
 
-      test('should throw when no routes are available', async () => {
-        quotesResponse = { data: [] }
+      test.each([
+        [0.07, '7'],
+        [0.0123, '1.23'],
+        [1e-7, '0.00001']
+      ])('should send the slippage %p as the exact percentage %p', async (slippage, percent) => {
+        await createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, slippage })
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
-
-        expect(error).toBeInstanceOf(ZerionQuoteError)
-        expect(error).toBeInstanceOf(SwidgeError)
-        expect(error.reason).toBe('NO_ROUTE_FOUND')
+        expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest(
+          `/v1/swap/quotes/?from=${ACCOUNT_ADDRESS}&to=${ACCOUNT_ADDRESS}&input%5Bchain_id%5D=ethereum&input%5Bfungible_id%5D=token-in-id&input%5Bamount%5D=1&output%5Bchain_id%5D=ethereum&output%5Bfungible_id%5D=token-out-id&slippage_percent=${percent}`
+        ))
       })
 
-      test('should map the api quote error to a swidge error reason', async () => {
-        quotesResponse = { data: [makeQuote({ executable: false, error: DUMMY_QUOTE_ERROR })] }
+      test('should send the configured slippage and currency', async () => {
+        await createProtocol(evmAccount(), { slippagePercent: 1.5, currency: 'eur' }).quoteSwidge({ ...TOKEN_OPTIONS, recipient: TOKEN_OUT })
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
-
-        expect(error).toBeInstanceOf(ZerionQuoteError)
-        expect(error.message).toBe('Not enough balance')
-        expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE)
-        expect(error.code).toBe('not_enough_input_asset_balance')
-        expect(error.hint).toBe('topup')
+        expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest(
+          `/v1/swap/quotes/?from=${ACCOUNT_ADDRESS}&to=${TOKEN_OUT}&input%5Bchain_id%5D=ethereum&input%5Bfungible_id%5D=token-in-id&input%5Bamount%5D=1&output%5Bchain_id%5D=ethereum&output%5Bfungible_id%5D=token-out-id&slippage_percent=1.5&currency=eur`
+        ))
       })
 
-      test('should reuse the account provider for failover configurations', async () => {
-        const initializedProvider = { getNetwork: jest.fn().mockResolvedValue({ chainId: 1n }) }
+      test.each([
+        [{ toTokenAmount: 1n }, 'The Zerion swap API supports exact-input operations only. Specify fromTokenAmount instead of toTokenAmount.'],
+        [{ fromTokenAmount: 0n }, "The 'fromTokenAmount' option must be positive."],
+        [{ fromTokenAmount: 1.5 }, "The 'fromTokenAmount' option must be a non-negative safe integer or a non-negative bigint."],
+        [{ fromTokenAmount: -1n }, "The 'fromTokenAmount' option must be a non-negative safe integer or a non-negative bigint."],
+        [{ minAmountOut: -1 }, "The 'minAmountOut' option must be a non-negative safe integer or a non-negative bigint."],
+        [{ slippage: 1 }, "The 'slippage' option must be a decimal between 0 and 1 (e.g. 0.01 for 1%)."],
+        [{ slippage: -0.01 }, "The 'slippage' option must be a decimal between 0 and 1 (e.g. 0.01 for 1%)."],
+        [{ slippage: Number.NaN }, "The 'slippage' option must be a decimal between 0 and 1 (e.g. 0.01 for 1%)."],
+        [{ toChain: 'unknown-chain' }, "Unknown chain ('unknown-chain'). Use a Zerion chain id (see getSupportedChains) or an EIP-155 chain id."],
+        [{ toChain: 'solana' }, "The 'recipient' option is required when the destination chain is 'solana'."],
+        [{ refundAddress: TOKEN_OUT }, 'Zerion routes always refund the sending wallet; a distinct refundAddress is not supported.'],
+        [{ fromToken: '' }, "A token is required: an address, a Zerion fungible id, or 'native'."]
+      ])('should throw if the options are not valid: %p', async (options, message) => {
+        const promise = createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, ...options })
 
-        account._config.provider = ['https://rpc-one.example', 'https://rpc-two.example']
-        account._provider = initializedProvider
-        protocol = createProtocol(account)
-
-        await protocol.quoteSwidge(sameChainOptions)
-
-        expect(initializedProvider.getNetwork).toHaveBeenCalledTimes(1)
+        await expect(promise).rejects.toBeInstanceOf(ValueError)
+        await expect(promise).rejects.toMatchObject({ message })
       })
 
-      test('should wrap chain detection failures as provider errors and retry on the next call', async () => {
-        getNetworkMock.mockRejectedValueOnce(new Error('rpc down'))
-
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
-
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('NETWORK_DETECTION_FAILED')
-        expect(error.message).toContain('rpc down')
-
-        const quote = await protocol.quoteSwidge(sameChainOptions)
+      test('should accept a refund address equal to the address of the account', async () => {
+        const quote = await createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, refundAddress: ACCOUNT_ADDRESS.toLowerCase() })
 
         expect(quote.toTokenAmount).toBe(2_500_000_000n)
-        expect(getNetworkMock).toHaveBeenCalledTimes(2)
       })
 
-      test('should wrap wallet estimation failures as provider errors', async () => {
-        account.quoteSendTransaction.mockRejectedValue(new Error('execution reverted'))
+      test.each(['native', '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE'])('should resolve %p to the native coin of the chain', async (fromToken) => {
+        await createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, fromToken })
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
+        expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest('/v1/fungibles/by-implementation?implementation=ethereum'))
+        expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest(
+          `/v1/swap/quotes/?from=${ACCOUNT_ADDRESS}&to=${ACCOUNT_ADDRESS}&input%5Bchain_id%5D=ethereum&input%5Bfungible_id%5D=eth&input%5Bamount%5D=1&output%5Bchain_id%5D=ethereum&output%5Bfungible_id%5D=token-out-id`
+        ))
+      })
 
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('ESTIMATION_FAILED')
-        expect(error.message).toContain('execution reverted')
+      test('should resolve a Zerion fungible id', async () => {
+        await createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, toToken: 'token-out-id' })
+
+        expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest('/v1/fungibles/token-out-id'))
+      })
+
+      test('should throw if Zerion does not know a token', async () => {
+        const promise = createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, toToken: 'dummy-unknown-id' })
+
+        await expect(promise).rejects.toBeInstanceOf(InvalidTokenError)
+        await expect(promise).rejects.toMatchObject({ message: "Token ('dummy-unknown-id') is not known to Zerion." })
+      })
+
+      test('should resolve an address only as a deployment on the chain, even if it is also a fungible id', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ byId: { ...DUMMY_FUNGIBLES_BY_ID, [TOKEN_OUT_ON_BASE]: DUMMY_TOKEN_OUT } }))
+
+        const promise = createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, toToken: TOKEN_OUT_ON_BASE })
+
+        await expect(promise).rejects.toBeInstanceOf(InvalidTokenError)
+        await expect(promise).rejects.toMatchObject({ message: `Token ('${TOKEN_OUT_ON_BASE}') is not known to Zerion.` })
+        expect(zerionFetchMock).not.toHaveBeenCalledWith(...zerionRequest(`/v1/fungibles/${TOKEN_OUT_ON_BASE}`))
+      })
+
+      test('should throw if the Zerion API fails to resolve a token', async () => {
+        const api = zerionApi()
+        zerionFetchMock.mockImplementation(async (url) => url.includes('/v1/fungibles/token-out-id')
+          ? jsonResponse({ errors: [{ title: 'Too Many Requests', detail: 'Rate limit exceeded' }] }, 429)
+          : await api(url))
+
+        const promise = createProtocol(evmAccount(), { maxRetries: 0 }).quoteSwidge({ ...TOKEN_OPTIONS, toToken: 'token-out-id' })
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.RATE_LIMITED, code: 'Too Many Requests', status: 429, message: 'Rate limit exceeded' })
+      })
+
+      test('should throw if a token has no deployment on its chain', async () => {
+        const promise = createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, toToken: 'base-fee-token-id' })
+
+        await expect(promise).rejects.toBeInstanceOf(InvalidTokenError)
+        await expect(promise).rejects.toMatchObject({ message: "Token ('base-fee-token-id') has no implementation on chain ('ethereum')." })
+      })
+
+      test('should throw if the Zerion API fails', async () => {
+        zerionFetchMock.mockImplementation(async () => jsonResponse({ errors: [{ title: 'Unauthorized Error', detail: 'The API key is invalid' }] }, 401))
+
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.UNAUTHORIZED, code: 'Unauthorized Error', status: 401, message: 'The API key is invalid' })
+      })
+
+      test('should throw if Zerion does not support the chain of the account', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_chainId: '0x89' }))
+
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ValueError)
+        await expect(promise).rejects.toMatchObject({ message: "Unknown chain ('137'). Use a Zerion chain id (see getSupportedChains) or an EIP-155 chain id." })
+      })
+
+      test('should throw if the provider cannot report its network, and ask it again on the next call', async () => {
+        const TIMEOUT = Object.assign(new Error('request timeout'), { code: 'TIMEOUT' })
+        rpcMock.mockImplementation(rpcAnswers({ eth_chainId: () => { throw TIMEOUT } }))
+
+        const protocol = createProtocol(evmAccount())
+
+        const promise = protocol.quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.REQUEST_TIMEOUT, message: 'The provider of the account could not report its network: request timeout' })
+
+        rpcMock.mockImplementation(rpcAnswers())
+
+        const quote = await protocol.quoteSwidge(TOKEN_OPTIONS)
+
+        expect(quote.toTokenAmount).toBe(2_500_000_000n)
+      })
+
+      test('should throw if the account is not connected to a provider', async () => {
+        const promise = createProtocol(evmAccount({})).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderRequiredError)
+        await expect(promise).rejects.toMatchObject({ message: 'The wallet must be connected to a provider in order to perform swidge operations.' })
+      })
+
+      test('should throw if the protocol has no account', async () => {
+        const promise = createProtocol(undefined).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ReadOnlyAccountRequiredError)
+        await expect(promise).rejects.toMatchObject({ message: 'Swidge quotes require the protocol to be initialized with a wallet account.' })
+      })
+
+      test('should throw if the swap reverts in the estimate of the wallet', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: () => { throw new RpcError(3, 'execution reverted') } }))
+
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.REVERTED, message: 'The wallet could not quote the transaction: the transaction reverts.' })
+      })
+
+      test('should throw if the account cannot pay the network fee in the estimate of the wallet', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: () => { throw new RpcError(-32000, 'insufficient funds for gas * price + value') } }))
+
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({
+          reason: SwidgeErrorReason.INSUFFICIENT_BALANCE,
+          message: 'The wallet could not quote the transaction: the account does not have enough funds to pay the network fee.'
+        })
+      })
+
+      test('should throw if the node times out while the wallet estimates the swap', async () => {
+        const TIMEOUT = Object.assign(new Error('request timeout'), { code: 'TIMEOUT' })
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: () => { throw TIMEOUT } }))
+
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.REQUEST_TIMEOUT, message: 'The wallet could not quote the transaction: request timeout', cause: TIMEOUT })
+      })
+
+      test('should throw if the node answers a call of the estimate with an error', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_getBlockByNumber: () => { throw new RpcError(-32000, 'header not found') } }))
+
+        const promise = createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.RPC_ERROR, message: 'The wallet could not quote the transaction: could not coalesce error' })
       })
     })
 
-    describe('swidge', () => {
-      test('should execute a same-chain swap', async () => {
-        const result = await protocol.swidge(sameChainOptions)
+    describe('for a bridge', () => {
+      test('should quote a bridge to a numeric chain id, resolving the same token by its fungible id', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ outputChain: 'base', bridgeFee: true })] } }))
 
-        expect(account.quoteSendTransaction).toHaveBeenCalledWith(DUMMY_SWAP_TRANSACTION, {})
-        expect(account.sendTransaction).toHaveBeenCalledTimes(1)
-        expect(account.sendTransaction).toHaveBeenCalledWith(DUMMY_SWAP_TRANSACTION)
+        const quote = await createProtocol(evmAccount()).quoteSwidge({ fromToken: BRIDGE_TOKEN, toToken: BRIDGE_TOKEN, toChain: 8453, fromTokenAmount: 10n ** 18n })
+
+        expect(quote).toEqual({
+          fromTokenAmount: 10n ** 18n,
+          toTokenAmount: 2_500_000_000_000_000_000_000n,
+          toTokenAmountMin: 2_475_000_000_000_000_000_000n,
+          fees: [
+            DUMMY_NETWORK_FEE,
+            { ...DUMMY_PROTOCOL_FEE, chain: 'ethereum' },
+            { type: 'protocol', amount: 2_000_000_000_000_000n, token: 'eth', chain: 'ethereum', included: false, description: 'Bridge provider fee' }
+          ],
+          estimatedDuration: 30
+        })
+        expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest(`/v1/fungibles/${BRIDGE_TOKEN}`))
+        expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest(
+          `/v1/swap/quotes/?from=${ACCOUNT_ADDRESS}&to=${ACCOUNT_ADDRESS}&input%5Bchain_id%5D=ethereum&input%5Bfungible_id%5D=${BRIDGE_TOKEN}&input%5Bamount%5D=1&output%5Bchain_id%5D=base&output%5Bfungible_id%5D=${BRIDGE_TOKEN}`
+        ))
+      })
+
+      test('should report a fee on the chain on which its token was found', async () => {
+        const QUOTE = makeQuote({ outputChain: 'base', bridgeFee: true })
+        QUOTE.attributes.bridge_fee.fungible.id = 'base-fee-token-id'
+        QUOTE.attributes.bridge_fee.amount.quantity = '1.5'
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
+
+        const quote = await createProtocol(evmAccount()).quoteSwidge({ ...TOKEN_OPTIONS, toToken: TOKEN_OUT_ON_BASE, toChain: 'base' })
+
+        expect(quote.fees).toEqual([
+          DUMMY_NETWORK_FEE,
+          { ...DUMMY_PROTOCOL_FEE, chain: 'base' },
+          { type: 'protocol', amount: 1_500_000n, token: 'base-fee-token-id', chain: 'base', included: false, description: 'Bridge provider fee' }
+        ])
+      })
+    })
+
+    describe('with an ERC-4337 account', () => {
+      test('should quote the approval and the swap as one user operation', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS, approve: true })] } }))
+
+        const quote = await createProtocol(erc4337Account()).quoteSwidge(TOKEN_OPTIONS)
+
+        expect(quote.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 1_166_400_000_000_000n }, DUMMY_PROTOCOL_FEE])
+        expect(bundlerMock).toHaveBeenCalledWith(BUNDLER_URL, 'eth_estimateUserOperationGas', [ESTIMATED_BATCH_OPERATION, ENTRYPOINT])
+      })
+
+      test('should quote the network fee in the paymaster token', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        const quote = await createProtocol(erc4337Account(PAYMASTER_TOKEN_CONFIG)).quoteSwidge(TOKEN_OPTIONS)
+
+        expect(quote.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 4_600_800n, token: 'paymaster-token-id' }, DUMMY_PROTOCOL_FEE])
+      })
+
+      test('should quote a sponsored user operation without a network fee', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        const quote = await createProtocol(erc4337Account({ isSponsored: true, paymasterUrl: PAYMASTER_URL })).quoteSwidge(TOKEN_OPTIONS)
+
+        expect(quote.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 0n }, DUMMY_PROTOCOL_FEE])
+      })
+
+      test('should throw if the paymaster reports that the account cannot pay it (AA50)', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+        bundlerMock.mockImplementation(bundlerAnswers({ eth_estimateUserOperationGas: () => { throw new RpcError(-32500, 'AA50 postOp reverted') } }))
+
+        const promise = createProtocol(erc4337Account(PAYMASTER_TOKEN_CONFIG)).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({
+          reason: SwidgeErrorReason.INSUFFICIENT_BALANCE,
+          message: 'The wallet could not quote the transaction: the account does not have enough funds to pay the network fee.'
+        })
+      })
+
+      test('should throw if the user operation reverts in the estimate of the bundler', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+        bundlerMock.mockImplementation(bundlerAnswers({ eth_estimateUserOperationGas: () => { throw new RpcError(-32521, 'execution reverted') } }))
+
+        const promise = createProtocol(erc4337Account()).quoteSwidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.REVERTED, message: 'The wallet could not quote the transaction: the transaction reverts.' })
+      })
+    })
+  })
+
+  describe('swidge', () => {
+    describe('with a standard account', () => {
+      // The approval costs 50,000 gas, the swap 210,000 gas, at a fee rate of 3 gwei.
+      const estimateGas = ([tx]) => tx.to === TOKEN_IN.toLowerCase() ? '0xc350' : '0x33450'
+
+      const APPROVAL_FEE = 150_000_000_000_000n
+      const SWAP_FEE = 630_000_000_000_000n
+
+      test('should execute a same-chain swap', async () => {
+        const result = await createProtocol(evmAccount()).swidge(TOKEN_OPTIONS)
 
         expect(result).toEqual({
           id: DUMMY_SWAP_HASH,
           hash: DUMMY_SWAP_HASH,
-          fees: [{ ...DUMMY_NETWORK_FEE, amount: 12_345n }, DUMMY_PROTOCOL_FEE],
+          fees: [{ ...DUMMY_NETWORK_FEE, amount: SWAP_FEE }, DUMMY_PROTOCOL_FEE],
           transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }],
           fromTokenAmount: 10n ** 18n,
           toTokenAmount: 2_500_000_000n,
           toTokenAmountMin: 2_475_000_000n
         })
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_sendRawTransaction', [SIGNED_SWAP])
       })
 
-      test('should keep the quoted network fee when the wallet does not report the paid fee', async () => {
-        account.sendTransaction.mockResolvedValue({ hash: DUMMY_SWAP_HASH })
+      test('should send the approval, wait until it is confirmed, then send the swap', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: estimateGas }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
 
-        const result = await protocol.swidge(sameChainOptions)
+        const result = await createProtocol(evmAccount(), { approvalPollIntervalMs: 0 }).swidge(TOKEN_OPTIONS)
 
-        expect(result.fees).toEqual([DUMMY_NETWORK_FEE, DUMMY_PROTOCOL_FEE])
+        expect(result).toEqual({
+          id: DUMMY_SWAP_HASH,
+          hash: DUMMY_SWAP_HASH,
+          fees: [{ ...DUMMY_NETWORK_FEE, amount: APPROVAL_FEE + SWAP_FEE }, DUMMY_PROTOCOL_FEE],
+          transactions: [
+            { hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' },
+            { hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }
+          ],
+          fromTokenAmount: 10n ** 18n,
+          toTokenAmount: 2_500_000_000n,
+          toTokenAmountMin: 2_475_000_000n
+        })
+        expect(rpcMock.mock.calls.filter(([, method]) => method === 'eth_sendRawTransaction')).toEqual([
+          [RPC_URL, 'eth_sendRawTransaction', [SIGNED_APPROVE]],
+          [RPC_URL, 'eth_sendRawTransaction', [SIGNED_SWAP]]
+        ])
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_getTransactionReceipt', [DUMMY_APPROVE_HASH])
       })
 
-      test('should send the approval first and wait for it to confirm', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
-        account.sendTransaction
-          .mockResolvedValueOnce({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
-          .mockResolvedValueOnce({ hash: DUMMY_SWAP_HASH, fee: 12_345n })
-        getTransactionReceiptMock
-          .mockResolvedValueOnce(null)
-          .mockResolvedValueOnce({ status: 1 })
-        protocol = createProtocol(account, { approvalPollIntervalMs: 1 })
+      test('should approve only the input amount when the quote approves more', async () => {
+        const QUOTE = makeQuote({ approve: true })
+        QUOTE.attributes.transaction_approve.evm.data = encodeApprove(ROUTER, 2n ** 256n - 1n)
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: estimateGas }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        const result = await protocol.swidge(sameChainOptions)
+        await createProtocol(evmAccount(), { approvalPollIntervalMs: 0 }).swidge(TOKEN_OPTIONS)
 
-        expect(account.sendTransaction.mock.calls).toEqual([[DUMMY_APPROVE_TRANSACTION], [DUMMY_SWAP_TRANSACTION]])
-        expect(getTransactionReceiptMock).toHaveBeenCalledTimes(2)
-        expect(getTransactionReceiptMock).toHaveBeenCalledWith(DUMMY_APPROVE_HASH)
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_sendRawTransaction', [SIGNED_APPROVE])
+      })
+
+      test('should throw with the approval if the swap quoted after the approval exceeds maxNetworkFeeBps', async () => {
+        // 1,000,000 gas for the swap: the estimate of Zerion (287.5 bps with the approval) passes the cap, the
+        // quote of the wallet after the approval (412.5 bps) does not.
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: ([tx]) => tx.to === TOKEN_IN.toLowerCase() ? '0xc350' : '0x7a120' }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
+
+        const promise = createProtocol(evmAccount(), { approvalPollIntervalMs: 0, maxNetworkFeeBps: 300 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({
+          message: 'The network fee (412.5 bps) exceeds maxNetworkFeeBps (300).',
+          transactions: [{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }]
+        })
+        expect(rpcMock).not.toHaveBeenCalledWith(RPC_URL, 'eth_sendRawTransaction', [SIGNED_SWAP])
+      })
+
+      test('should throw with the approval if the swap reverts in the quote after the approval', async () => {
+        rpcMock.mockImplementation(rpcAnswers({
+          eth_estimateGas: ([tx]) => {
+            if (tx.to === TOKEN_IN.toLowerCase()) return '0xc350'
+
+            throw new RpcError(3, 'execution reverted')
+          }
+        }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
+
+        const promise = createProtocol(evmAccount(), { approvalPollIntervalMs: 0 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.REVERTED,
+          message: 'The wallet could not quote the transaction: the transaction reverts.',
+          transactions: [{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }]
+        })
+      })
+
+      test('should throw with the approval if the approval reverts', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: estimateGas, eth_getTransactionReceipt: ([hash]) => rpcReceipt(hash, { status: '0x0' }) }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
+
+        const promise = createProtocol(evmAccount(), { approvalPollIntervalMs: 0 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.APPROVAL_REVERTED,
+          message: `The approval transaction ('${DUMMY_APPROVE_HASH}') reverted.`,
+          transactions: [{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }]
+        })
+      })
+
+      test('should throw with the approval if another transaction with its nonce replaced it', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: estimateGas, eth_getTransactionReceipt: null, eth_getTransactionCount: '0x6' }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
+
+        const promise = createProtocol(evmAccount(), { approvalPollIntervalMs: 0 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.APPROVAL_DROPPED,
+          message: `The approval transaction ('${DUMMY_APPROVE_HASH}') was replaced by another transaction with its nonce.`,
+          transactions: [{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }]
+        })
+        expect(rpcMock.mock.calls.filter(([, method, params]) => method === 'eth_getTransactionByHash' && params[0] === DUMMY_APPROVE_HASH)).toHaveLength(2)
+      })
+
+      test('should throw with the approval if the approval is not confirmed in time', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: estimateGas, eth_getTransactionReceipt: null }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
+
+        const promise = createProtocol(evmAccount(), { approvalTimeoutMs: 0 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.APPROVAL_TIMEOUT,
+          message: `The approval transaction ('${DUMMY_APPROVE_HASH}') was not confirmed within 0ms.`,
+          transactions: [{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }]
+        })
+      })
+
+      test('should keep waiting for the approval while the node does not know it, or fails to answer', async () => {
+        const TIMEOUT = Object.assign(new Error('request timeout'), { code: 'TIMEOUT' })
+        let lookups = 0
+        rpcMock.mockImplementation(rpcAnswers({
+          eth_estimateGas: estimateGas,
+          eth_getTransactionByHash: ([hash]) => hash === DUMMY_APPROVE_HASH && lookups < 2 ? null : rpcTransaction(hash),
+          eth_getTransactionReceipt: ([hash]) => {
+            if (hash !== DUMMY_APPROVE_HASH) return rpcReceipt(hash)
+
+            lookups++
+
+            if (lookups === 1) return null
+
+            if (lookups === 2) throw TIMEOUT
+
+            return rpcReceipt(hash)
+          }
+        }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
+
+        const result = await createProtocol(evmAccount(), { approvalPollIntervalMs: 0 }).swidge(TOKEN_OPTIONS)
 
         expect(result.transactions).toEqual([
           { hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' },
           { hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }
         ])
-        expect(result.fees[0]).toEqual({ ...DUMMY_NETWORK_FEE, amount: 13_345n })
+        expect(lookups).toBe(3)
       })
 
-      test('should fail when the approval reverts', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
-        account.sendTransaction.mockResolvedValue({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
-        getTransactionReceiptMock.mockResolvedValue({ status: 0 })
+      test('should time out with the last failure of the node as the cause', async () => {
+        const TIMEOUT = Object.assign(new Error('request timeout'), { code: 'TIMEOUT' })
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: estimateGas, eth_getTransactionReceipt: () => { throw TIMEOUT } }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(evmAccount(), { approvalTimeoutMs: 0 }).swidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('APPROVAL_REVERTED')
-        expect(account.sendTransaction).toHaveBeenCalledTimes(1)
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.APPROVAL_TIMEOUT,
+          message: `The approval transaction ('${DUMMY_APPROVE_HASH}') was not confirmed within 0ms.`,
+          cause: { reason: ProviderErrorReason.REQUEST_TIMEOUT, message: `The approval transaction ('${DUMMY_APPROVE_HASH}') could not be read: request timeout`, cause: TIMEOUT },
+          transactions: [{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }]
+        })
       })
 
-      test('should fail when the approval is not confirmed in time', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
-        account.sendTransaction.mockResolvedValue({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
-        getTransactionReceiptMock.mockResolvedValue(null)
-        protocol = createProtocol(account, { approvalTimeoutMs: 0 })
+      test('should wrap an error that cannot carry the sent transactions', async () => {
+        const FROZEN = Object.freeze(new Error('dummy frozen failure'))
+        rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: estimateGas, eth_getTransactionReceipt: () => { throw FROZEN } }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(evmAccount(), { approvalPollIntervalMs: 0 }).swidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('APPROVAL_TIMEOUT')
-        expect(account.sendTransaction).toHaveBeenCalledTimes(1)
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.INCOMPLETE_EXECUTION,
+          message: 'The swidge failed after it sent 1 transaction(s): Error: dummy frozen failure',
+          cause: FROZEN,
+          transactions: [{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }]
+        })
       })
 
-      test('should surface the quote error when no executable quote exists', async () => {
-        quotesResponse = { data: [makeQuote({ executable: false, error: DUMMY_QUOTE_ERROR })] }
+      test('should throw if the provider of the account is on another chain than the quote', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_chainId: '0x2105' }))
 
-        await expect(protocol.swidge(sameChainOptions)).rejects.toThrow('Not enough balance')
-        expect(account.sendTransaction).not.toHaveBeenCalled()
+        const promise = createProtocol(evmAccount({ chainId: 1, provider: new JsonRpcProvider(RPC_URL) })).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.CHAIN_MISMATCH,
+          message: "The provider of the account is on chain 8453, but the quote is for chain 'ethereum'."
+        })
+        expect(rpcMock).not.toHaveBeenCalledWith(RPC_URL, 'eth_sendRawTransaction', expect.anything())
       })
 
-      test('should enforce minAmountOut', async () => {
-        const error = await rejectionOf(protocol.swidge({ ...sameChainOptions, minAmountOut: 3_000_000_000n }))
+      test('should throw if the quoted minimum output is below minAmountOut', async () => {
+        const promise = createProtocol(evmAccount()).swidge({ ...TOKEN_OPTIONS, minAmountOut: 2_475_000_001n })
 
-        expect(error).toBeInstanceOf(ZerionQuoteError)
-        expect(error.reason).toBe(SwidgeErrorReason.COULD_NOT_MET_THRESHOLD)
-        expect(account.sendTransaction).not.toHaveBeenCalled()
+        await expect(promise).rejects.toBeInstanceOf(ZerionQuoteError)
+        await expect(promise).rejects.toMatchObject({
+          reason: SwidgeErrorReason.COULD_NOT_MET_THRESHOLD,
+          message: 'The quoted minimum output (2475000000) is below the requested minAmountOut (2475000001).'
+        })
       })
 
-      test('should accept a satisfied minAmountOut', async () => {
-        const result = await protocol.swidge({ ...sameChainOptions, minAmountOut: 2_475_000_000n })
+      test('should execute a swap whose quoted minimum output meets minAmountOut', async () => {
+        const result = await createProtocol(evmAccount()).swidge({ ...TOKEN_OPTIONS, minAmountOut: 2_475_000_000 })
 
         expect(result.hash).toBe(DUMMY_SWAP_HASH)
       })
 
-      test('should enforce the protocol fee cap', async () => {
-        const protocol = createProtocol(account, { maxProtocolFeeBps: 10 })
+      test.each([
+        [{ maxNetworkFeeBps: 100 }, {}, 'The network fee (157.5 bps) exceeds maxNetworkFeeBps (100).'],
+        [{ maxNetworkFeeBps: 100 }, { maxNetworkFeeBps: undefined }, 'The network fee (157.5 bps) exceeds maxNetworkFeeBps (100).'],
+        [{}, { maxNetworkFeeBps: 150n }, 'The network fee (157.5 bps) exceeds maxNetworkFeeBps (150).'],
+        [{ maxProtocolFeeBps: 50 }, {}, 'The protocol and bridge fees (80.0 bps) exceed maxProtocolFeeBps (50).'],
+        [{ maxProtocolFeeBps: 50 }, { maxProtocolFeeBps: undefined, maxNetworkFeeBps: undefined }, 'The protocol and bridge fees (80.0 bps) exceed maxProtocolFeeBps (50).']
+      ])('should throw if a fee exceeds its cap (configured %p, per call %p)', async (configured, perCall, message) => {
+        const promise = createProtocol(evmAccount(), configured).swidge(TOKEN_OPTIONS, perCall)
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
-
-        expect(error).toBeInstanceOf(MaximumFeeExceededError)
-        expect(error.message).toContain('maxProtocolFeeBps')
-        expect(account.sendTransaction).not.toHaveBeenCalled()
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({ message })
+        expect(rpcMock).not.toHaveBeenCalledWith(RPC_URL, 'eth_sendRawTransaction', expect.anything())
       })
 
-      test('should enforce the network fee cap', async () => {
-        const protocol = createProtocol(account, { maxNetworkFeeBps: 10 })
+      test('should count the bridge fee in maxProtocolFeeBps', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ bridgeFee: true })] } }))
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(evmAccount(), { maxProtocolFeeBps: 500 }).swidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(MaximumFeeExceededError)
-        expect(error.message).toContain('maxNetworkFeeBps')
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({ message: 'The protocol and bridge fees (580.0 bps) exceed maxProtocolFeeBps (500).' })
       })
 
-      test('should accept fees within the configured caps', async () => {
-        const protocol = createProtocol(account, { maxNetworkFeeBps: 300n, maxProtocolFeeBps: 100 })
-
-        const result = await protocol.swidge(sameChainOptions)
+      test.each([
+        [{ maxNetworkFeeBps: 200, maxProtocolFeeBps: 100 }, {}],
+        [{ maxNetworkFeeBps: 100 }, { maxNetworkFeeBps: 200 }],
+        [{ maxNetworkFeeBps: 2n ** 64n }, {}]
+      ])('should execute a swap whose fees are within the caps (configured %p, per call %p)', async (configured, perCall) => {
+        const result = await createProtocol(evmAccount(), configured).swidge(TOKEN_OPTIONS, perCall)
 
         expect(result.hash).toBe(DUMMY_SWAP_HASH)
       })
 
-      test('should apply fee caps passed as execution config', async () => {
-        await expect(protocol.swidge(sameChainOptions, { maxProtocolFeeBps: 10 })).rejects.toThrow(MaximumFeeExceededError)
-      })
-
       test.each([
-        ['maxNetworkFeeBps', 1, (quote) => delete quote.attributes.network_fee.amount.usd_value],
-        ['maxNetworkFeeBps', 1, (quote) => delete quote.attributes.input_amount.usd_value],
-        ['maxNetworkFeeBps', 1, (quote) => delete quote.attributes.network_fee.amount.quantity],
-        ['maxProtocolFeeBps', 1, (quote) => delete quote.attributes.protocol_fee.amount.usd_value]
-      ])('should fail closed when %s cannot be verified', async (name, cap, mutate) => {
-        const quote = makeQuote()
-        mutate(quote)
-        quotesResponse = { data: [quote] }
-        const protocol = createProtocol(account, { [name]: cap })
-
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
-
-        expect(error).toBeInstanceOf(MaximumFeeExceededError)
-        expect(error.message).toContain('cannot be verified')
-      })
-
-      test.each([
-        ['maxNetworkFeeBps', Number.NaN],
         ['maxNetworkFeeBps', -1],
-        ['maxNetworkFeeBps', -1n],
-        ['maxProtocolFeeBps', Number.POSITIVE_INFINITY],
-        ['maxProtocolFeeBps', '10']
-      ])('should reject the invalid %s value %s', async (name, value) => {
-        const protocol = createProtocol(account, { [name]: value })
+        ['maxProtocolFeeBps', Number.NaN]
+      ])('should throw if the per-call %s is %p', async (name, value) => {
+        const promise = createProtocol(evmAccount()).swidge(TOKEN_OPTIONS, { [name]: value })
 
-        await expect(protocol.swidge(sameChainOptions)).rejects.toThrow(ValueError)
+        await expect(promise).rejects.toBeInstanceOf(ValueError)
+        await expect(promise).rejects.toMatchObject({ message: `The '${name}' option must be a finite, non-negative number or a non-negative bigint.` })
       })
 
       test.each([
-        ['authorizes an unexpected spender', (evm) => { evm.data = encodeApprove(DUMMY_USER_ADDRESS, 10n ** 18n) }, 'unexpected spender'],
-        ['is below the quoted amount', (evm) => { evm.data = encodeApprove(DUMMY_ROUTER, 1n) }, 'below the quoted input amount'],
-        ['targets another token', (evm) => { evm.to = DUMMY_TOKEN_OUT.toLowerCase() }, 'expected input token'],
-        ['transfers native value', (evm) => { evm.value = '1' }, 'must not transfer native value'],
-        ['is not an approve call', (evm) => { evm.data = '0xa9059cbb' }, 'valid ERC-20 approve call']
-      ])('should reject an approval that %s', async (_, mutate, message) => {
-        const quote = makeQuote({ approve: true })
-        mutate(quote.attributes.transaction_approve.evm)
-        quotesResponse = { data: [quote] }
+        ['the input has no USD value', (quote) => { delete quote.attributes.input_amount.usd_value }, { maxProtocolFeeBps: 100 }, 'The configured fee cap cannot be verified because the quote has no valid input USD value.'],
+        ['the network fee has no USD value', (quote) => { delete quote.attributes.network_fee.amount.usd_value }, { maxNetworkFeeBps: 1000 }, 'maxNetworkFeeBps cannot be verified because the quote has no valid network-fee USD value.'],
+        ['the estimate of Zerion is zero', (quote) => { quote.attributes.network_fee.amount.quantity = '0' }, { maxNetworkFeeBps: 1000 }, 'maxNetworkFeeBps cannot be verified from a zero provider network-fee estimate.'],
+        ['the protocol fee has no USD value', (quote) => { delete quote.attributes.protocol_fee.amount.usd_value }, { maxProtocolFeeBps: 1000 }, 'maxProtocolFeeBps cannot be verified because the protocol fee has no valid USD value.']
+      ])('should throw if a fee cap is set and %s', async (_, change, caps, message) => {
+        const QUOTE = makeQuote()
+        change(QUOTE)
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [QUOTE] } }))
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(evmAccount(), caps).swidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(ZerionApiError)
-        expect(error.message).toContain(message)
-        expect(account.sendTransaction).not.toHaveBeenCalled()
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({ message })
       })
 
-      test('should wrap a rejected broadcast as a send failure', async () => {
-        account.sendTransaction.mockRejectedValue(Object.assign(new Error('execution reverted'), { code: 'CALL_EXCEPTION' }))
+      test('should throw an insufficient balance error if the account was created with one rpc url and the rpc refuses the broadcast', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_sendRawTransaction: () => { throw new RpcError(-32000, 'insufficient funds for gas * price + value: balance 0, tx cost 1000000000000000000') } }))
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(evmAccount()).swidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('SEND_FAILED')
-        expect(error.message).toContain('execution reverted')
-        expect(error.transactions).toEqual([])
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({
+          reason: SwidgeErrorReason.INSUFFICIENT_BALANCE,
+          message: 'The wallet refused to send the transaction: the account does not have enough funds to pay the network fee.',
+          transactions: []
+        })
+        expect(rpcMock.mock.calls.filter(([, method]) => method === 'eth_sendRawTransaction')).toHaveLength(1)
       })
 
-      test('should treat a json-rpc refusal as a send failure', async () => {
-        account.sendTransaction.mockRejectedValue(Object.assign(new Error('could not coalesce error'), { code: 'UNKNOWN_ERROR', error: { code: -32000, message: 'intrinsic gas too low' } }))
+      // A wallet manager gives its accounts a provider object, which does not
+      // show whether it sends a call again on another rpc.
+      test('should report an unknown broadcast outcome if the account has a provider object and the rpc refuses the broadcast', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_sendRawTransaction: () => { throw new RpcError(-32000, 'insufficient funds for gas * price + value: balance 0, tx cost 1000000000000000000') } }))
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(evmAccount({ provider: new JsonRpcProvider(RPC_URL) })).swidge(TOKEN_OPTIONS)
 
-        expect(error.reason).toBe('SEND_FAILED')
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.BROADCAST_OUTCOME_UNKNOWN,
+          message: 'The outcome of the transaction broadcast is unknown, the transaction may have been sent: insufficient funds for intrinsic transaction cost (transaction="' + SIGNED_SWAP + '", info={ "error": { "code": -32000, "message": "insufficient funds for gas * price + value: balance 0, tx cost 1000000000000000000" } }, code=INSUFFICIENT_FUNDS, version=6.17.0)',
+          transactions: []
+        })
       })
 
-      // A failover provider retries a send on another rpc: these answers mean the
-      // first rpc may already have broadcast the transaction.
+      // The first rpc may have broadcast the transaction before its answer was
+      // lost, so no answer of the second rpc proves that the send was refused.
       test.each([
-        ['already known', Object.assign(new Error('could not coalesce error'), { code: 'UNKNOWN_ERROR', error: { code: -32000, message: 'already known' } })],
-        ['known transaction', Object.assign(new Error('could not coalesce error'), { code: 'UNKNOWN_ERROR', error: { code: -32000, message: 'known transaction: 0xabc' } })],
-        ['nonce too low', Object.assign(new Error('nonce has already been used'), { code: 'NONCE_EXPIRED' })],
-        ['replacement underpriced', Object.assign(new Error('replacement fee too low'), { code: 'REPLACEMENT_UNDERPRICED' })]
-      ])('should report an unknown broadcast outcome when the rpc answers %s', async (_, failure) => {
-        account.sendTransaction.mockRejectedValue(failure)
+        ['a json-rpc error', new RpcError(-32603, 'internal error'), 'UNKNOWN_ERROR'],
+        ['insufficient funds', new RpcError(-32000, 'insufficient funds for gas * price + value: balance 0, tx cost 1000000000000000000'), 'INSUFFICIENT_FUNDS'],
+        ['an unavailable method', new RpcError(-32601, 'the method eth_sendRawTransaction does not exist/is not available'), 'UNSUPPORTED_OPERATION']
+      ])('should report an unknown broadcast outcome if the first rpc times out and the second answers %s', async (_, answer, code) => {
+        const TIMEOUT = Object.assign(new Error('request timeout'), { code: 'TIMEOUT' })
+        rpcMock.mockImplementation(rpcAnswers({ eth_sendRawTransaction: (params, url) => { throw url === RPC_URL ? TIMEOUT : answer } }))
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(evmAccount({ provider: [RPC_URL, SECOND_RPC_URL] })).swidge(TOKEN_OPTIONS)
 
-        expect(error.reason).toBe('BROADCAST_OUTCOME_UNKNOWN')
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.BROADCAST_OUTCOME_UNKNOWN, cause: { code }, transactions: [] })
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_sendRawTransaction', [SIGNED_SWAP])
+        expect(rpcMock).toHaveBeenCalledWith(SECOND_RPC_URL, 'eth_sendRawTransaction', [SIGNED_SWAP])
       })
 
-      test.each([
-        ['a timeout', Object.assign(new Error('timeout'), { code: 'TIMEOUT' })],
-        ['a network failure', Object.assign(new Error('fetch failed'), { code: 'NETWORK_ERROR' })],
-        ['an unclassified error', new Error('socket hang up')]
-      ])('should report an unknown broadcast outcome after %s', async (_, failure) => {
-        account.sendTransaction.mockRejectedValue(failure)
+      test('should report an unknown broadcast outcome if a node already knows the transaction', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_sendRawTransaction: () => { throw new RpcError(-32000, 'already known') } }))
 
-        const unknown = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(evmAccount()).swidge(TOKEN_OPTIONS)
 
-        expect(unknown).toBeInstanceOf(ProviderError)
-        expect(unknown.reason).toBe('BROADCAST_OUTCOME_UNKNOWN')
-        expect(unknown.cause).toBe(failure)
-        expect(unknown.transactions).toEqual([])
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.BROADCAST_OUTCOME_UNKNOWN, transactions: [] })
       })
 
-      test('should map insufficient funds to a swidge error', async () => {
-        const failure = Object.assign(new Error('insufficient funds for intrinsic transaction cost'), { code: 'INSUFFICIENT_FUNDS' })
-        account.sendTransaction.mockRejectedValue(failure)
+      test('should throw a provider error if the rpcs refuse a call that comes before the broadcast', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_getTransactionCount: () => { throw new RpcError(-32000, 'header not found') } }))
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(evmAccount({ provider: [RPC_URL, SECOND_RPC_URL] })).swidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(SwidgeError)
-        expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_BALANCE)
-        expect(error.cause).toBe(failure)
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.RPC_ERROR,
+          message: 'The wallet refused to send the transaction: could not coalesce error',
+          transactions: []
+        })
+        expect(rpcMock).not.toHaveBeenCalledWith(expect.anything(), 'eth_sendRawTransaction', expect.anything())
       })
 
-      test('should map insufficient funds reported by the fee quote to a swidge error', async () => {
-        const failure = Object.assign(new Error('insufficient funds'), { code: 'INSUFFICIENT_FUNDS' })
-        account.quoteSendTransaction.mockRejectedValue(failure)
+      test('should throw an insufficient balance error if the estimate of the send reports insufficient funds', async () => {
+        let estimates = 0
+        rpcMock.mockImplementation(rpcAnswers({
+          eth_estimateGas: () => {
+            if (estimates++ === 0) return '0x33450'
 
-        const quoteError = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
-        const swidgeError = await rejectionOf(protocol.swidge(sameChainOptions))
+            throw new RpcError(-32000, 'insufficient funds for gas * price + value')
+          }
+        }))
 
-        for (const error of [quoteError, swidgeError]) {
-          expect(error).toBeInstanceOf(SwidgeError)
-          expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_BALANCE)
-        }
+        const promise = createProtocol(evmAccount({ provider: [RPC_URL, SECOND_RPC_URL] })).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({ reason: SwidgeErrorReason.INSUFFICIENT_BALANCE, transactions: [] })
+        expect(rpcMock).not.toHaveBeenCalledWith(expect.anything(), 'eth_sendRawTransaction', expect.anything())
       })
 
-      test('should wrap a typed wallet error outside the contract', async () => {
-        const failure = new DummyNestedNoSuchElementError('unexpected')
-        account.quoteSendTransaction.mockRejectedValue(failure)
+      test('should throw a reverted swidge error if the swap reverts in the estimate of the send', async () => {
+        let estimates = 0
+        rpcMock.mockImplementation(rpcAnswers({
+          eth_estimateGas: () => {
+            if (estimates++ === 0) return '0x33450'
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
+            throw new RpcError(3, 'execution reverted')
+          }
+        }))
 
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('ESTIMATION_FAILED')
-        expect(error.cause).toBe(failure)
+        const promise = createProtocol(evmAccount()).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.REVERTED,
+          message: 'The wallet refused to send the transaction: the transaction reverts.',
+          transactions: []
+        })
       })
 
-      test('should pass through a declared wallet error from the fee quote', async () => {
-        const nested = new DummyNestedProviderRequiredError('The wallet must be connected to a provider.')
-        account.quoteSendTransaction.mockRejectedValue(nested)
+      test('should pass the fee cap error of the wallet through', async () => {
+        const promise = createProtocol(evmAccount({ provider: RPC_URL, transactionMaxFee: 1n })).swidge(TOKEN_OPTIONS)
 
-        await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toBe(nested)
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({ message: 'Exceeded maximum fee cost for transaction operation.', transactions: [] })
       })
 
-      test('should attach the confirmed approval when the swap send fails', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
-        account.sendTransaction
-          .mockResolvedValueOnce({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
-          .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'TIMEOUT' }))
-        getTransactionReceiptMock.mockResolvedValue({ status: 1 })
+      test('should report an unknown broadcast outcome if the wallet reports a provider timeout', async () => {
+        const FAILURE = new WalletProviderError('The provider timed out.', { reason: ProviderErrorReason.REQUEST_TIMEOUT })
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(track(new WalletAccountEvm(new DummySigner(FAILURE), { provider: RPC_URL }))).swidge(TOKEN_OPTIONS)
 
-        expect(error.reason).toBe('BROADCAST_OUTCOME_UNKNOWN')
-        expect(error.transactions).toEqual([{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }])
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.BROADCAST_OUTCOME_UNKNOWN,
+          message: 'The outcome of the transaction broadcast is unknown, the transaction may have been sent: The provider timed out.',
+          cause: FAILURE,
+          transactions: []
+        })
       })
 
-      test('should attach the approval when it reverts', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
-        account.sendTransaction.mockResolvedValue({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
-        getTransactionReceiptMock.mockResolvedValue({ status: 0 })
+      test('should throw if the account has been disposed', async () => {
+        const account = evmAccount()
+        account.dispose()
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const promise = createProtocol(account).swidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('APPROVAL_REVERTED')
-        expect(error.transactions).toEqual([{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }])
-        expect(account.sendTransaction).toHaveBeenCalledTimes(1)
-      })
-
-      test('should pass through typed wallet errors when broadcasting', async () => {
-        const nested = new DummyNestedProviderRequiredError('The wallet must be connected to a provider.')
-        account.sendTransaction.mockRejectedValue(nested)
-
-        await expect(protocol.swidge(sameChainOptions)).rejects.toBe(nested)
-      })
-
-      test('should keep polling the approval receipt through transient lookup failures', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
-        account.sendTransaction
-          .mockResolvedValueOnce({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
-          .mockResolvedValueOnce({ hash: DUMMY_SWAP_HASH, fee: 12_345n })
-        getTransactionReceiptMock
-          .mockRejectedValueOnce(new Error('Archive requests require a personal token'))
-          .mockResolvedValueOnce({ status: 1 })
-        protocol = createProtocol(account, { approvalPollIntervalMs: 1 })
-
-        const result = await protocol.swidge(sameChainOptions)
-
-        expect(result.hash).toBe(DUMMY_SWAP_HASH)
-        expect(getTransactionReceiptMock).toHaveBeenCalledTimes(2)
-        expect(account.sendTransaction).toHaveBeenCalledTimes(2)
-      })
-
-      test('should time out with the last lookup failure when the approval receipt never loads', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
-        account.sendTransaction.mockResolvedValue({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
-        getTransactionReceiptMock.mockRejectedValue(new Error('rpc down'))
-        protocol = createProtocol(account, { approvalPollIntervalMs: 1, approvalTimeoutMs: 20 })
-
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
-
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('APPROVAL_TIMEOUT')
-        expect(error.transactions).toEqual([{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }])
-        expect(error.message).toContain('rpc down')
-        expect(error.cause.message).toBe('rpc down')
-        expect(account.sendTransaction).toHaveBeenCalledTimes(1)
-      })
-
-      test('should abort approval polling on typed wallet errors', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
-        account.sendTransaction.mockResolvedValue({ hash: DUMMY_APPROVE_HASH, fee: 1_000n })
-        const nested = new DummyNestedProviderRequiredError('The wallet must be connected to a provider.')
-        getTransactionReceiptMock.mockRejectedValue(nested)
-
-        await expect(protocol.swidge(sameChainOptions)).rejects.toBe(nested)
-        expect(getTransactionReceiptMock).toHaveBeenCalledTimes(1)
-      })
-
-      test('should throw ProviderRequiredError from quoteSwidge and swidge when the account has no provider', async () => {
-        const unconnected = new WalletAccountEvm(DUMMY_SEED, "0'/0/0", {})
-        unconnected.getAddress = jest.fn().mockResolvedValue(DUMMY_USER_ADDRESS)
-        unconnected.quoteSendTransaction = jest.fn()
-        unconnected.sendTransaction = jest.fn()
-
-        const unconnectedProtocol = createProtocol(unconnected)
-
-        await expect(unconnectedProtocol.quoteSwidge(sameChainOptions)).rejects.toThrow(ProviderRequiredError)
-        await expect(unconnectedProtocol.swidge(sameChainOptions)).rejects.toThrow(ProviderRequiredError)
-        expect(unconnected.sendTransaction).not.toHaveBeenCalled()
-      })
-
-      test('should throw InvalidTokenError from swidge for an unknown token', async () => {
-        const error = await rejectionOf(protocol.swidge({ ...sameChainOptions, fromToken: DUMMY_UNKNOWN_TOKEN }))
-
-        expect(error).toBeInstanceOf(InvalidTokenError)
-        expect(account.sendTransaction).not.toHaveBeenCalled()
-      })
-
-      test.each([null, 123, {}])('should throw ValueError for the non-string refundAddress %p', async (refundAddress) => {
-        await expect(protocol.swidge({ ...sameChainOptions, refundAddress })).rejects.toThrow(ValueError)
+        await expect(promise).rejects.toBeInstanceOf(DisposalError)
+        await expect(promise).rejects.toMatchObject({ message: 'The account has been disposed.', transactions: [] })
       })
 
       test('should throw if the account is read-only', async () => {
-        const readOnly = new WalletAccountReadOnlyEvm(DUMMY_USER_ADDRESS, { provider: DUMMY_RPC_URL })
+        const promise = createProtocol(track(new WalletAccountReadOnlyEvm(ACCOUNT_ADDRESS, { provider: RPC_URL }))).swidge(TOKEN_OPTIONS)
 
-        const protocol = createProtocol(readOnly)
+        await expect(promise).rejects.toBeInstanceOf(AccountRequiredError)
+        await expect(promise).rejects.toMatchObject({ message: "The 'swidge(options)' method requires the protocol to be initialized with a non read-only evm account." })
+      })
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+      test('should throw if the protocol has no account', async () => {
+        const promise = createProtocol(undefined).swidge(TOKEN_OPTIONS)
 
-        expect(error).toBeInstanceOf(AccountRequiredError)
-        expect(error.message).toContain('non read-only')
+        await expect(promise).rejects.toBeInstanceOf(AccountRequiredError)
+        await expect(promise).rejects.toMatchObject({ message: "The 'swidge(options)' method requires the protocol to be initialized with a non read-only evm account." })
       })
     })
 
-    describe('cross-chain', () => {
-      test('should quote a bridge using a numeric destination chain id', async () => {
-        quotesResponse = { data: [makeQuote({ outputChain: 'base' })] }
+    describe('for a bridge', () => {
+      test('should return an id with the source and destination chains', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ outputChain: 'base' })] } }))
 
-        await protocol.quoteSwidge({ ...sameChainOptions, toToken: 'token-out-id', toChain: 8453 })
-
-        const request = quotesRequests[0]
-
-        expect(request.searchParams.get('output[chain_id]')).toBe('base')
-        expect(request.searchParams.get('output[fungible_id]')).toBe('token-out-id')
-      })
-
-      test('should fall back to fungible-id resolution for address-shaped canonical ids', async () => {
-        quotesResponse = { data: [makeQuote({ outputChain: 'base' })] }
-
-        // DUMMY_TOKEN_OUT has no by-implementation entry on base, but its
-        // address doubles as a fungible id with a base implementation.
-        await protocol.quoteSwidge({ ...sameChainOptions, toChain: 'base' })
-
-        expect(quotesRequests[0].searchParams.get('output[fungible_id]')).toBe('token-out-id')
-      })
-
-      test('should build a cross-chain swidge id from the source and destination chains', async () => {
-        quotesResponse = { data: [makeQuote({ outputChain: 'base' })] }
-
-        const result = await protocol.swidge({ ...sameChainOptions, toToken: 'token-out-id', toChain: 'base' })
+        const result = await createProtocol(evmAccount()).swidge({ ...TOKEN_OPTIONS, toToken: TOKEN_OUT_ON_BASE, toChain: 'base' })
 
         expect(result.id).toBe(`ethereum:base:${DUMMY_SWAP_HASH}`)
         expect(result.hash).toBe(DUMMY_SWAP_HASH)
       })
-
-      test('should reject quotes whose chain metadata does not match the request', async () => {
-        quotesResponse = { data: [makeQuote({ outputChain: 'base' })] }
-
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
-
-        expect(error).toBeInstanceOf(ZerionApiError)
-        expect(error.message).toContain('mismatched')
-      })
-
-      test('should require a recipient for solana destinations', async () => {
-        const error = await rejectionOf(protocol.quoteSwidge({ ...sameChainOptions, toToken: 'eth', toChain: 'solana' }))
-
-        expect(error).toBeInstanceOf(ValueError)
-        expect(error.message).toContain("The 'recipient' option is required")
-      })
-
-      test('should reject an unrelated refund address', async () => {
-        const error = await rejectionOf(protocol.quoteSwidge({ ...sameChainOptions, refundAddress: '0x' + '99'.repeat(20) }))
-
-        expect(error).toBeInstanceOf(ValueError)
-        expect(error.message).toContain('refundAddress')
-      })
-
-      test('should accept a refund address equal to the sender', async () => {
-        const quote = await protocol.quoteSwidge({ ...sameChainOptions, refundAddress: DUMMY_USER_ADDRESS.toLowerCase() })
-
-        expect(quote.toTokenAmount).toBe(2_500_000_000n)
-      })
     })
 
-    describe('getSwidgeStatus', () => {
-      test('should report completed for a successful same-chain swap', async () => {
-        getTransactionReceiptMock.mockResolvedValue({ status: 1 })
+    describe('with an ERC-4337 account', () => {
+      test('should send the approval and the swap in one user operation', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS, approve: true })] } }))
 
-        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
-
-        expect(result).toEqual({
-          status: 'completed',
-          transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }]
-        })
-      })
-
-      test('should report completed for an explicit same-chain id', async () => {
-        getTransactionReceiptMock.mockResolvedValue({ status: 1 })
-
-        const result = await protocol.getSwidgeStatus(`ethereum:ethereum:${DUMMY_SWAP_HASH}`)
-
-        expect(result.status).toBe('completed')
-      })
-
-      test('should report pending for a successful cross-chain source transaction', async () => {
-        getTransactionReceiptMock.mockResolvedValue({ status: 1 })
-
-        const result = await protocol.getSwidgeStatus(`ethereum:base:${DUMMY_SWAP_HASH}`)
-
-        expect(result.status).toBe('pending')
-      })
-
-      test('should honour chain hints for plain-hash ids', async () => {
-        getTransactionReceiptMock.mockResolvedValue({ status: 1 })
-
-        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH, { fromChain: 1, toChain: 'base' })
-
-        expect(result.status).toBe('pending')
-      })
-
-      test('should report failed when the source transaction reverted', async () => {
-        getTransactionReceiptMock.mockResolvedValue({ status: 0 })
-
-        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
-
-        expect(result.status).toBe('failed')
-      })
-
-      test('should report pending when the source transaction is not yet mined', async () => {
-        getTransactionReceiptMock.mockResolvedValue(null)
-
-        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
-
-        expect(result.status).toBe('pending')
-        expect(getTransactionMock).toHaveBeenCalledWith(DUMMY_SWAP_HASH)
-      })
-
-      test('should throw when no transaction exists for the id', async () => {
-        getTransactionReceiptMock.mockResolvedValue(null)
-        getTransactionMock.mockResolvedValue(null)
-
-        await expect(protocol.getSwidgeStatus(DUMMY_SWAP_HASH)).rejects.toThrow(NoSuchElementError)
-      })
-
-      test('should normalise the wallet not-found error', async () => {
-        getTransactionReceiptMock.mockResolvedValue(null)
-        getTransactionMock.mockRejectedValue(new DummyNestedNoSuchElementError(`No transaction found for '${DUMMY_SWAP_HASH}'.`))
-
-        const error = await rejectionOf(protocol.getSwidgeStatus(DUMMY_SWAP_HASH))
-
-        expect(error).toBeInstanceOf(NoSuchElementError)
-        expect(error.message).toContain('No swidge found')
-        expect(error.cause).toBeInstanceOf(DummyNestedNoSuchElementError)
-      })
-
-      test('should wrap receipt lookup failures as provider errors', async () => {
-        getTransactionReceiptMock.mockRejectedValue(new Error('server response 403 Forbidden'))
-
-        const error = await rejectionOf(protocol.getSwidgeStatus(DUMMY_SWAP_HASH))
-
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('RECEIPT_LOOKUP_FAILED')
-        expect(error.message).toContain('403 Forbidden')
-      })
-
-      test('should wrap transaction lookup failures as provider errors', async () => {
-        getTransactionReceiptMock.mockResolvedValue(null)
-        getTransactionMock.mockRejectedValue(new Error('rpc down'))
-
-        const error = await rejectionOf(protocol.getSwidgeStatus(DUMMY_SWAP_HASH))
-
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('RECEIPT_LOOKUP_FAILED')
-      })
-
-      test('should pass through typed wallet errors from a duplicated wdk-wallet copy', async () => {
-        const nested = new DummyNestedProviderRequiredError('The wallet must be connected to a provider.')
-        getTransactionReceiptMock.mockRejectedValue(nested)
-
-        await expect(protocol.getSwidgeStatus(DUMMY_SWAP_HASH)).rejects.toBe(nested)
-      })
-
-      test.each([
-        [1, 'completed'],
-        [0, 'failed'],
-        [null, 'pending'],
-        [undefined, 'pending'],
-        [2, 'pending']
-      ])('should map the receipt status %s of a same-chain swap to %s', async (receiptStatus, status) => {
-        getTransactionReceiptMock.mockResolvedValue({ status: receiptStatus })
-
-        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
-
-        expect(result.status).toBe(status)
-      })
-
-      test('should report a replaced source transaction as cancelled', async () => {
-        getTransactionReceiptMock.mockResolvedValue(null)
-        getTransactionMock.mockResolvedValue({ hash: DUMMY_SWAP_HASH, finality: 'dropped', receipt: null })
-
-        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
-
-        expect(result.status).toBe('cancelled')
-      })
-
-      test('should report an unmined source transaction as pending', async () => {
-        getTransactionReceiptMock.mockResolvedValue(null)
-        getTransactionMock.mockResolvedValue({ hash: DUMMY_SWAP_HASH, finality: 'pending', receipt: null })
-
-        const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
-
-        expect(result.status).toBe('pending')
-      })
-
-      test('should throw ProviderRequiredError when the account has no provider for status lookups', async () => {
-        const unconnected = new WalletAccountEvm(DUMMY_SEED, "0'/0/0", {})
-        unconnected.getTransactionReceipt = getTransactionReceiptMock
-
-        const error = await rejectionOf(createProtocol(unconnected).getSwidgeStatus(DUMMY_SWAP_HASH))
-
-        expect(error).toBeInstanceOf(ProviderRequiredError)
-      })
-
-      test.each(['', 'not-a-hash', `ethereum:base:${DUMMY_SWAP_HASH}:extra`])('should reject the malformed id %s', async (id) => {
-        await expect(protocol.getSwidgeStatus(id)).rejects.toThrow(ValueError)
-      })
-
-      test('should throw when the account is not on the source chain', async () => {
-        const error = await rejectionOf(protocol.getSwidgeStatus(`base:ethereum:${DUMMY_SWAP_HASH}`))
-
-        expect(error).toBeInstanceOf(ValueError)
-        expect(error.message).toContain("source chain ('base')")
-      })
-    })
-
-    describe('swap and bridge delegation', () => {
-      test('should support the swap interface', async () => {
-        const result = await protocol.swap({ tokenIn: DUMMY_TOKEN_IN, tokenOut: DUMMY_TOKEN_OUT, tokenInAmount: 10n ** 18n })
+        const result = await createProtocol(erc4337Account()).swidge(TOKEN_OPTIONS)
 
         expect(result).toEqual({
+          id: DUMMY_SWAP_HASH,
           hash: DUMMY_SWAP_HASH,
-          fee: 12_345n + 20_000_000n,
-          tokenInAmount: 10n ** 18n,
-          tokenOutAmount: 2_500_000_000n
+          fees: [{ ...DUMMY_NETWORK_FEE, amount: 1_166_400_000_000_000n }, DUMMY_PROTOCOL_FEE],
+          transactions: [
+            { hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'approval' },
+            { hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }
+          ],
+          fromTokenAmount: 10n ** 18n,
+          toTokenAmount: 2_500_000_000n,
+          toTokenAmountMin: 2_475_000_000n
         })
-        expect(account.sendTransaction).toHaveBeenCalledWith(DUMMY_SWAP_TRANSACTION)
+        expect(bundlerMock).toHaveBeenCalledWith(BUNDLER_URL, 'eth_sendUserOperation', [SENT_BATCH_OPERATION, ENTRYPOINT])
+        expect(rpcMock).not.toHaveBeenCalledWith(expect.anything(), 'eth_sendRawTransaction', expect.anything())
       })
 
-      test('should reject exact-out swaps', async () => {
-        await expect(protocol.swap({ tokenIn: DUMMY_TOKEN_IN, tokenOut: DUMMY_TOKEN_OUT, tokenOutAmount: 1_000_000n }))
-          .rejects.toThrow(ValueError)
+      test('should send a single call when no approval is needed', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        const result = await createProtocol(erc4337Account()).swidge(TOKEN_OPTIONS)
+
+        expect(result.transactions).toEqual([{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }])
       })
 
-      test('should forward minAmountOut through the swap interface', async () => {
-        const error = await rejectionOf(protocol.swap({
-          tokenIn: DUMMY_TOKEN_IN,
-          tokenOut: DUMMY_TOKEN_OUT,
-          tokenInAmount: 10n ** 18n,
-          minAmountOut: 3_000_000_000n
+      test('should pay the network fee in the paymaster token that the call configures', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        const result = await createProtocol(erc4337Account()).swidge(TOKEN_OPTIONS, { ...PAYMASTER_TOKEN_CONFIG, useNativeCoins: false })
+
+        expect(result.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 4_600_800n, token: 'paymaster-token-id' }, DUMMY_PROTOCOL_FEE])
+        expect(bundlerMock).toHaveBeenCalledWith(PAYMASTER_URL, 'pimlico_getTokenQuotes', [{ tokens: [PAYMASTER_TOKEN] }, ENTRYPOINT, '0x1'])
+      })
+
+      test('should throw if the paymaster-token fee exceeds maxNetworkFeeBps', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        const promise = createProtocol(erc4337Account(PAYMASTER_TOKEN_CONFIG), { maxNetworkFeeBps: 400 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({ message: 'The network fee (460.1 bps) exceeds maxNetworkFeeBps (400).' })
+      })
+
+      test('should execute if the paymaster-token fee is within maxNetworkFeeBps', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        const result = await createProtocol(erc4337Account(PAYMASTER_TOKEN_CONFIG), { maxNetworkFeeBps: 500 }).swidge(TOKEN_OPTIONS)
+
+        expect(result.hash).toBe(DUMMY_SWAP_HASH)
+        expect(zerionFetchMock.mock.calls.filter(([url]) => url === zerionRequest(`/v1/fungibles/by-implementation?implementation=ethereum%3A${PAYMASTER_TOKEN.toLowerCase()}`)[0])).toHaveLength(2)
+      })
+
+      test('should not read the price of the paymaster token if no network fee cap is set', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        await createProtocol(erc4337Account(PAYMASTER_TOKEN_CONFIG)).swidge(TOKEN_OPTIONS)
+
+        expect(zerionFetchMock.mock.calls.filter(([url]) => url === zerionRequest(`/v1/fungibles/by-implementation?implementation=ethereum%3A${PAYMASTER_TOKEN.toLowerCase()}`)[0])).toHaveLength(1)
+      })
+
+      test('should throw if maxNetworkFeeBps cannot be verified because Zerion has no price for the paymaster token', async () => {
+        const { market_data: _, ...attributes } = DUMMY_PAYMASTER_TOKEN.attributes
+        zerionFetchMock.mockImplementation(zerionApi({
+          quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] },
+          byImplementation: { ...DUMMY_FUNGIBLES_BY_IMPLEMENTATION, [`ethereum:${PAYMASTER_TOKEN.toLowerCase()}`]: { ...DUMMY_PAYMASTER_TOKEN, attributes } }
         }))
 
-        expect(error).toBeInstanceOf(SwapError)
-        expect(error.reason).toBe(SwidgeErrorReason.COULD_NOT_MET_THRESHOLD)
-        expect(error.cause).toBeInstanceOf(ZerionQuoteError)
-        expect(account.sendTransaction).not.toHaveBeenCalled()
+        const promise = createProtocol(erc4337Account(PAYMASTER_TOKEN_CONFIG), { maxNetworkFeeBps: 1000 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({ message: `maxNetworkFeeBps cannot be verified because the paymaster token ('${PAYMASTER_TOKEN.toLowerCase()}') has no known decimals or USD price.` })
       })
 
-      test('should report the total fee through the swap quote interface', async () => {
-        const result = await protocol.quoteSwap({ tokenIn: DUMMY_TOKEN_IN, tokenOut: DUMMY_TOKEN_OUT, tokenInAmount: 10n ** 18n })
+      test('should label the fee with the paymaster token address if Zerion does not know the token', async () => {
+        const { [`ethereum:${PAYMASTER_TOKEN.toLowerCase()}`]: _, ...byImplementation } = DUMMY_FUNGIBLES_BY_IMPLEMENTATION
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] }, byImplementation }))
 
-        expect(result).toEqual({
-          fee: 10n ** 15n + 20_000_000n,
-          tokenInAmount: 10n ** 18n,
-          tokenOutAmount: 2_500_000_000n
+        const quote = await createProtocol(erc4337Account(PAYMASTER_TOKEN_CONFIG)).quoteSwidge(TOKEN_OPTIONS)
+
+        expect(quote.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 4_600_800n, token: PAYMASTER_TOKEN.toLowerCase() }, DUMMY_PROTOCOL_FEE])
+      })
+
+      test('should throw if maxNetworkFeeBps cannot be verified because Zerion does not know the paymaster token', async () => {
+        const { [`ethereum:${PAYMASTER_TOKEN.toLowerCase()}`]: _, ...byImplementation } = DUMMY_FUNGIBLES_BY_IMPLEMENTATION
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] }, byImplementation }))
+
+        const promise = createProtocol(erc4337Account(PAYMASTER_TOKEN_CONFIG), { maxNetworkFeeBps: 1000 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({ message: `maxNetworkFeeBps cannot be verified because the paymaster token ('${PAYMASTER_TOKEN}') has no known decimals or USD price.` })
+      })
+
+      test('should throw if the Zerion API fails to report the price of the paymaster token', async () => {
+        let lookups = 0
+        const api = zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } })
+        zerionFetchMock.mockImplementation(async (url) => {
+          if (url.endsWith(`implementation=ethereum%3A${PAYMASTER_TOKEN.toLowerCase()}`) && lookups++ > 0) {
+            return jsonResponse({ errors: [{ title: 'Bad Request', detail: 'Malformed parameters' }] }, 400)
+          }
+
+          return await api(url)
+        })
+
+        const promise = createProtocol(erc4337Account(PAYMASTER_TOKEN_CONFIG), { maxNetworkFeeBps: 1000 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.BAD_REQUEST, code: 'Bad Request', status: 400, message: 'Malformed parameters' })
+      })
+
+      test('should report a sponsored user operation without a network fee', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        const result = await createProtocol(erc4337Account({ isSponsored: true, paymasterUrl: PAYMASTER_URL })).swidge(TOKEN_OPTIONS)
+
+        expect(result.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 0n }, DUMMY_PROTOCOL_FEE])
+      })
+
+      test('should throw a provider error if the bundler refuses the user operation', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+        bundlerMock.mockImplementation(bundlerAnswers({ eth_sendUserOperation: () => { throw new RpcError(-32500, 'AA23 reverted') } }))
+
+        const promise = createProtocol(erc4337Account()).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.RPC_ERROR,
+          message: 'The wallet refused to send the transaction: bundler eth_sendUserOperation rpc call failed',
+          transactions: []
         })
       })
 
-      test('should split bridge quotes into network and protocol fees', async () => {
-        quotesResponse = { data: [makeQuote({ bridgeFee: true, outputChain: 'base' })] }
+      test('should report an unknown broadcast outcome if the request to the bundler fails', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+        bundlerMock.mockImplementation(bundlerAnswers({ eth_sendUserOperation: () => { throw new TypeError('fetch failed') } }))
 
-        const result = await protocol.quoteBridge({
-          token: DUMMY_TOKEN_OUT,
-          targetChain: 'base',
-          recipient: DUMMY_USER_ADDRESS,
-          amount: 10n ** 6n
-        })
+        const promise = createProtocol(erc4337Account()).swidge(TOKEN_OPTIONS)
 
-        expect(result).toEqual({ fee: 10n ** 15n, bridgeFee: 20_000_000n + 2n * 10n ** 15n })
-      })
-
-      test('should bridge by canonical fungible id when chain addresses differ', async () => {
-        quotesResponse = { data: [makeQuote({ outputChain: 'base' })] }
-
-        await protocol.quoteBridge({
-          token: DUMMY_BRIDGE_TOKEN_SOURCE,
-          targetChain: 'base',
-          recipient: DUMMY_USER_ADDRESS,
-          amount: 10n ** 18n
-        })
-
-        expect(quotesRequests[0].searchParams.get('input[fungible_id]')).toBe('asset-uuid')
-        expect(quotesRequests[0].searchParams.get('output[fungible_id]')).toBe('asset-uuid')
-        expect(quotesRequests[0].searchParams.get('output[chain_id]')).toBe('base')
-      })
-
-      test('should execute a bridge through the legacy interface', async () => {
-        quotesResponse = { data: [makeQuote({ outputChain: 'base' })] }
-
-        const result = await protocol.bridge({
-          token: DUMMY_BRIDGE_TOKEN_SOURCE,
-          targetChain: 'base',
-          recipient: DUMMY_USER_ADDRESS,
-          amount: 10n ** 18n
-        })
-
-        expect(result).toEqual({ hash: `ethereum:base:${DUMMY_SWAP_HASH}`, fee: 12_345n, bridgeFee: 20_000_000n })
-        expect(account.sendTransaction).toHaveBeenCalledWith(DUMMY_SWAP_TRANSACTION)
-      })
-
-      test('should wrap swidge errors as bridge errors', async () => {
-        quotesResponse = { data: [] }
-
-        const error = await rejectionOf(protocol.bridge({ token: DUMMY_BRIDGE_TOKEN_SOURCE, targetChain: 'base', amount: 10n ** 18n }))
-
-        expect(error).toBeInstanceOf(BridgeError)
-        expect(error.reason).toBe('NO_ROUTE_FOUND')
-        expect(error.cause).toBeInstanceOf(ZerionQuoteError)
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.BROADCAST_OUTCOME_UNKNOWN, transactions: [] })
       })
     })
+  })
 
-    describe('hardening', () => {
-      test.each(['0xzz', 1.5])('should reject the invalid chain reference %s', async (toChain) => {
-        const error = await rejectionOf(protocol.quoteSwidge({ ...sameChainOptions, toChain }))
+  describe('getSwidgeStatus', () => {
+    describe('with a standard account', () => {
+      test('should report a same-chain swap whose transaction succeeded as completed', async () => {
+        const result = await createProtocol(evmAccount()).getSwidgeStatus(DUMMY_SWAP_HASH)
 
-        expect(error).toBeInstanceOf(ValueError)
-        expect(error.message).toContain('Invalid chain reference')
+        expect(result).toEqual({ status: 'completed', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_getTransactionByHash', [DUMMY_SWAP_HASH])
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_getTransactionReceipt', [DUMMY_SWAP_HASH])
       })
 
-      test('should denominate the network fee in the native token when the api omits it', async () => {
-        const quote = makeQuote()
-        delete quote.attributes.network_fee.fungible
-        quotesResponse = { data: [quote] }
+      test('should report a same-chain id with both chains as completed', async () => {
+        const result = await createProtocol(evmAccount()).getSwidgeStatus(`ethereum:ethereum:${DUMMY_SWAP_HASH}`)
 
-        const result = await protocol.quoteSwidge(sameChainOptions)
-
-        expect(result.fees[0]).toEqual(DUMMY_NETWORK_FEE)
+        expect(result).toEqual({ status: 'completed', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
       })
 
-      test('should reject an invalid wallet fee quote', async () => {
-        account.quoteSendTransaction.mockResolvedValue({ fee: 'abc' })
+      test('should look up the status with a read-only account', async () => {
+        const result = await createProtocol(track(new WalletAccountReadOnlyEvm(ACCOUNT_ADDRESS, { provider: RPC_URL }))).getSwidgeStatus(DUMMY_SWAP_HASH)
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
-
-        expect(error).toBeInstanceOf(ProviderError)
-        expect(error.reason).toBe('ESTIMATION_FAILED')
-        expect(error.message).toContain('invalid network-fee quote')
-      })
-
-      test('should fail closed when the network fee conversion overflows', async () => {
-        account.quoteSendTransaction.mockResolvedValue({ fee: 2n ** 1100n })
-        protocol = createProtocol(account, { maxNetworkFeeBps: 1 })
-
-        await expect(protocol.swidge(sameChainOptions)).rejects.toThrow('provider fee conversion data')
-      })
-
-      test('should treat oversized bigint fee caps as unlimited', async () => {
-        protocol = createProtocol(account, { maxNetworkFeeBps: 2n ** 64n, maxProtocolFeeBps: 2n ** 64n })
-
-        const result = await protocol.swidge(sameChainOptions)
-
-        expect(result.hash).toBe(DUMMY_SWAP_HASH)
-      })
-
-      test('should reject non-string token references', async () => {
-        const error = await rejectionOf(protocol.quoteSwidge({ ...sameChainOptions, fromToken: 123 }))
-
-        expect(error).toBeInstanceOf(ValueError)
-        expect(error.message).toContain('Invalid token reference')
+        expect(result).toEqual({ status: 'completed', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
       })
 
       test.each([
-        ['abc', 'invalid swap transaction value'],
-        ['-1', 'negative swap transaction value']
-      ])('should reject an executable transaction whose value is %s', async (value, message) => {
-        const quote = makeQuote()
-        quote.attributes.transaction_swap.evm.value = value
-        quotesResponse = { data: [quote] }
+        ['a bridge id', `ethereum:base:${DUMMY_SWAP_HASH}`, undefined],
+        ['a hash with chain hints', DUMMY_SWAP_HASH, { fromChain: 1, toChain: 'base' }]
+      ])('should report a bridge whose source transaction succeeded as pending (%s)', async (_, id, options) => {
+        const result = await createProtocol(evmAccount()).getSwidgeStatus(id, options)
 
-        const error = await rejectionOf(protocol.quoteSwidge(sameChainOptions))
-
-        expect(error).toBeInstanceOf(ZerionApiError)
-        expect(error.message).toContain(message)
+        expect(result).toEqual({ status: 'pending', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
       })
 
-      test('should reject an approval when the input token is native', async () => {
-        quotesResponse = { data: [makeQuote({ approve: true })] }
+      test('should report a reverted source transaction as failed', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_getTransactionReceipt: ([hash]) => rpcReceipt(hash, { status: '0x0' }) }))
 
-        const error = await rejectionOf(protocol.swidge({ ...sameChainOptions, fromToken: 'eth' }))
+        const result = await createProtocol(evmAccount()).getSwidgeStatus(DUMMY_SWAP_HASH)
 
-        expect(error).toBeInstanceOf(ZerionApiError)
-        expect(error.message).toContain('expected input token')
-        expect(account.sendTransaction).not.toHaveBeenCalled()
+        expect(result).toEqual({ status: 'failed', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
       })
 
-      test('should fail closed when the provider reports a zero network fee for a non-zero wallet estimate', async () => {
-        const quote = makeQuote()
-        quote.attributes.network_fee.amount.quantity = '0'
-        quotesResponse = { data: [quote] }
-        protocol = createProtocol(account, { maxNetworkFeeBps: 1 })
+      test('should report a source transaction that is not mined yet as pending', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_getTransactionReceipt: null }))
 
-        await expect(protocol.swidge(sameChainOptions)).rejects.toThrow('zero provider network-fee estimate')
+        const result = await createProtocol(evmAccount()).getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        expect(result).toEqual({ status: 'pending', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_getTransactionCount', [ACCOUNT_ADDRESS.toLowerCase(), 'latest'])
       })
 
-      test('should accept a zero network fee when the wallet estimate is also zero', async () => {
-        const quote = makeQuote()
-        quote.attributes.network_fee.amount.quantity = '0'
-        quotesResponse = { data: [quote] }
-        account.quoteSendTransaction.mockResolvedValue({ fee: 0n })
-        protocol = createProtocol(account, { maxNetworkFeeBps: 1 })
+      test('should report a source transaction that another transaction with its nonce replaced as cancelled', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_getTransactionReceipt: null, eth_getTransactionCount: '0x6' }))
 
-        const quoted = await protocol.quoteSwidge(sameChainOptions)
-        const result = await protocol.swidge(sameChainOptions)
+        const result = await createProtocol(evmAccount()).getSwidgeStatus(DUMMY_SWAP_HASH)
 
-        expect(quoted.fees[0].amount).toBe(0n)
-        expect(result.hash).toBe(DUMMY_SWAP_HASH)
+        expect(result).toEqual({ status: 'cancelled', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
+        expect(rpcMock.mock.calls.filter(([, method]) => method === 'eth_getTransactionReceipt')).toHaveLength(2)
       })
 
-      test('should fail closed when the reported network fee amount is invalid', async () => {
-        const quote = makeQuote()
-        quote.attributes.network_fee.amount.quantity = 'abc'
-        quotesResponse = { data: [quote] }
-        protocol = createProtocol(account, { maxNetworkFeeBps: 1 })
+      test('should report a source transaction that was mined between two reads from its receipt', async () => {
+        let receipts = 0
+        rpcMock.mockImplementation(rpcAnswers({
+          eth_getTransactionReceipt: ([hash]) => receipts++ === 0 ? null : rpcReceipt(hash),
+          eth_getTransactionCount: '0x6'
+        }))
 
-        const error = await rejectionOf(protocol.swidge(sameChainOptions))
+        const result = await createProtocol(evmAccount()).getSwidgeStatus(DUMMY_SWAP_HASH)
 
-        expect(error).toBeInstanceOf(MaximumFeeExceededError)
-        expect(error.message).toContain('network-fee amount is invalid')
-        expect(error.cause).toBeInstanceOf(ValueError)
+        expect(result).toEqual({ status: 'completed', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
       })
 
-      test('should include bridge fees in the protocol fee cap', async () => {
-        quotesResponse = { data: [makeQuote({ bridgeFee: true, outputChain: 'base' })] }
-        protocol = createProtocol(account, { maxProtocolFeeBps: 100 })
+      test('should throw if no transaction exists for the id', async () => {
+        rpcMock.mockImplementation(rpcAnswers({ eth_getTransactionReceipt: null, eth_getTransactionByHash: null }))
 
-        const error = await rejectionOf(protocol.swidge({ ...sameChainOptions, toToken: 'token-out-id', toChain: 'base' }))
+        const promise = createProtocol(evmAccount()).getSwidgeStatus(DUMMY_SWAP_HASH)
 
-        expect(error).toBeInstanceOf(MaximumFeeExceededError)
-        expect(error.message).toContain('protocol and bridge fees')
+        await expect(promise).rejects.toBeInstanceOf(NoSuchElementError)
+        await expect(promise).rejects.toMatchObject({
+          message: `No swidge found for id ('${DUMMY_SWAP_HASH}').`,
+          cause: { name: 'NoSuchElementError', message: `No transaction found for '${DUMMY_SWAP_HASH}'.` }
+        })
       })
 
-      test('should fail closed when a bridge fee has no fiat value', async () => {
-        const quote = makeQuote({ bridgeFee: true, outputChain: 'base' })
-        delete quote.attributes.bridge_fee.amount.usd_value
-        quotesResponse = { data: [quote] }
-        protocol = createProtocol(account, { maxProtocolFeeBps: 10_000 })
+      test('should throw if the node fails to return the transaction', async () => {
+        const TIMEOUT = Object.assign(new Error('request timeout'), { code: 'TIMEOUT' })
+        rpcMock.mockImplementation(rpcAnswers({ eth_getTransactionReceipt: () => { throw TIMEOUT } }))
 
-        await expect(protocol.swidge({ ...sameChainOptions, toToken: 'token-out-id', toChain: 'base' }))
-          .rejects.toThrow('bridge fee has no valid USD value')
+        const promise = createProtocol(evmAccount()).getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ProviderErrorReason.REQUEST_TIMEOUT,
+          message: `The transaction ('${DUMMY_SWAP_HASH}') could not be read: request timeout`,
+          cause: TIMEOUT
+        })
+      })
+
+      test.each([
+        '',
+        'not-a-hash',
+        `ethereum:${DUMMY_SWAP_HASH}`,
+        `a:b:ethereum:base:${DUMMY_SWAP_HASH}`,
+        'ethereum:base:0x1234'
+      ])('should throw if the id is %p', async (id) => {
+        const promise = createProtocol(evmAccount()).getSwidgeStatus(id)
+
+        await expect(promise).rejects.toBeInstanceOf(ValueError)
+        await expect(promise).rejects.toMatchObject({ message: `Invalid swidge id ('${id}'): expected a transaction hash or 'fromChain:toChain:hash'.` })
+      })
+
+      test('should throw if Zerion does not support a chain of the id', async () => {
+        const promise = createProtocol(evmAccount()).getSwidgeStatus(`ethereum:unknown-chain:${DUMMY_SWAP_HASH}`)
+
+        await expect(promise).rejects.toBeInstanceOf(ValueError)
+        await expect(promise).rejects.toMatchObject({ message: "Unknown chain ('unknown-chain'). Use a Zerion chain id (see getSupportedChains) or an EIP-155 chain id." })
+      })
+
+      test('should throw if the source chain is not the chain of the account', async () => {
+        const promise = createProtocol(evmAccount()).getSwidgeStatus(`base:ethereum:${DUMMY_SWAP_HASH}`)
+
+        await expect(promise).rejects.toBeInstanceOf(ValueError)
+        await expect(promise).rejects.toMatchObject({ message: "Swidge status lookups must be performed with an account on the source chain ('base')." })
+      })
+
+      test('should throw if the account is not connected to a provider', async () => {
+        const promise = createProtocol(track(new WalletAccountReadOnlyEvm(ACCOUNT_ADDRESS))).getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderRequiredError)
+        await expect(promise).rejects.toMatchObject({ message: 'The wallet must be connected to a provider in order to perform swidge operations.' })
+      })
+
+      test('should throw if the protocol has no account', async () => {
+        const promise = createProtocol(undefined).getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderRequiredError)
+        await expect(promise).rejects.toMatchObject({ message: 'The protocol must be created with a wallet account that is connected to a provider to look up a swidge.' })
       })
     })
 
-    describe('getSupportedTokens', () => {
-      test('should default to the account chain when no filter is given', async () => {
-        const tokens = await protocol.getSupportedTokens()
+    describe('with an ERC-4337 account', () => {
+      const userOperationByHash = (transactionHash) => ({
+        userOperation: { ...SENT_BATCH_OPERATION, factory: undefined, factoryData: undefined },
+        entryPoint: ENTRYPOINT,
+        blockNumber: transactionHash ? '0x10' : null,
+        blockHash: transactionHash ? DUMMY_BLOCK_HASH : null,
+        transactionHash
+      })
 
-        expect(tokens.map(token => token.chain)).toEqual(['ethereum', 'ethereum'])
+      const userOperationReceipt = (success) => ({
+        userOpHash: DUMMY_SWAP_HASH,
+        entryPoint: ENTRYPOINT,
+        sender: SAFE_ADDRESS,
+        nonce: '0x0',
+        paymaster: '0x0000000000000000000000000000000000000000',
+        actualGasCost: '0x5208',
+        actualGasUsed: '0x5208',
+        success,
+        logs: [],
+        receipt: rpcReceipt(DUMMY_BUNDLE_HASH, { from: ACCOUNT_ADDRESS, to: ENTRYPOINT })
+      })
 
-        const url = new URL(fetchMock.mock.calls.find(([u]) => new URL(u).pathname === '/v1/fungibles/')[0])
+      beforeEach(() => {
+        rpcMock.mockImplementation(rpcAnswers({
+          eth_getTransactionByHash: ([hash]) => rpcTransaction(hash, { to: ENTRYPOINT }),
+          eth_getTransactionReceipt: ([hash]) => rpcReceipt(hash, { to: ENTRYPOINT })
+        }))
+      })
 
-        expect(url.searchParams.get('filter[implementation_chain_id]')).toBe('ethereum')
+      test.each([
+        [true, 'completed'],
+        [false, 'failed']
+      ])('should read the success of the user operation, not of its bundle (%p)', async (success, status) => {
+        bundlerMock.mockImplementation(bundlerAnswers({
+          eth_getUserOperationByHash: userOperationByHash(DUMMY_BUNDLE_HASH),
+          eth_getUserOperationReceipt: userOperationReceipt(success)
+        }))
+
+        const result = await createProtocol(erc4337Account()).getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        expect(result).toEqual({ status, transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
+        expect(bundlerMock).toHaveBeenCalledWith(BUNDLER_URL, 'eth_getUserOperationByHash', [DUMMY_SWAP_HASH])
+        expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_getTransactionReceipt', [DUMMY_BUNDLE_HASH])
+      })
+
+      test('should report a bridge whose user operation succeeded as pending', async () => {
+        bundlerMock.mockImplementation(bundlerAnswers({
+          eth_getUserOperationByHash: userOperationByHash(DUMMY_BUNDLE_HASH),
+          eth_getUserOperationReceipt: userOperationReceipt(true)
+        }))
+
+        const result = await createProtocol(erc4337Account()).getSwidgeStatus(`ethereum:base:${DUMMY_SWAP_HASH}`)
+
+        expect(result).toEqual({ status: 'pending', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
+      })
+
+      test('should report a user operation that is not bundled yet as pending', async () => {
+        bundlerMock.mockImplementation(bundlerAnswers({ eth_getUserOperationByHash: userOperationByHash(null) }))
+
+        const result = await createProtocol(erc4337Account()).getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        expect(result).toEqual({ status: 'pending', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
+      })
+
+      test('should throw if the bundler does not know the user operation', async () => {
+        const promise = createProtocol(erc4337Account()).getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        await expect(promise).rejects.toBeInstanceOf(NoSuchElementError)
+        await expect(promise).rejects.toMatchObject({
+          message: `No swidge found for id ('${DUMMY_SWAP_HASH}').`,
+          cause: { name: 'NoSuchElementError', message: `No user operation found for '${DUMMY_SWAP_HASH}'.` }
+        })
+      })
+
+      test('should throw if the bundler fails', async () => {
+        bundlerMock.mockImplementation(bundlerAnswers({ eth_getUserOperationByHash: () => { throw new RpcError(-32603, 'internal error') } }))
+
+        const promise = createProtocol(erc4337Account()).getSwidgeStatus(DUMMY_SWAP_HASH)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: ZerionErrorReason.RPC_ERROR,
+          message: `The transaction ('${DUMMY_SWAP_HASH}') could not be read: bundler eth_getUserOperationByHash rpc call failed`
+        })
       })
     })
   })
 
-  describe('with WalletAccountEvmErc4337', () => {
-    beforeEach(() => {
-      account = new WalletAccountEvmErc4337(DUMMY_SEED, "0'/0/0", {
-        chainId: 1,
-        provider: DUMMY_RPC_URL,
-        safeModulesVersion: '0.3.0'
-      })
+  describe('getSupportedChains', () => {
+    test('should list the chains that support trading, with their native coins', async () => {
+      const chains = await createProtocol(undefined).getSupportedChains()
 
-      account.getAddress = jest.fn().mockResolvedValue(DUMMY_USER_ADDRESS)
-      account.getTransactionReceipt = getTransactionReceiptMock
-      account.getTransaction = getTransactionMock
-      account.quoteSendTransaction = jest.fn().mockResolvedValue({ fee: 10n ** 15n })
-      account.sendTransaction = jest.fn().mockResolvedValue({ hash: DUMMY_SWAP_HASH, fee: 12_345n })
-
-      protocol = createProtocol(account)
+      expect(chains).toEqual(DUMMY_SUPPORTED_CHAINS)
+      expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest('/v1/chains/'))
+      expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest('/v1/fungibles/by-implementation?implementation=dummychain'))
+      expect(zerionFetchMock).toHaveBeenCalledTimes(2)
     })
 
-    test('should bundle the approval with the swap', async () => {
-      quotesResponse = { data: [makeQuote({ approve: true })] }
+    test('should throw if Zerion does not know the native coin of a chain', async () => {
+      const { dummychain: _, ...byImplementation } = DUMMY_FUNGIBLES_BY_IMPLEMENTATION
+      zerionFetchMock.mockImplementation(zerionApi({ byImplementation }))
 
-      const result = await protocol.swidge(sameChainOptions, { paymasterToken: 'USDT' })
+      const promise = createProtocol(undefined).getSupportedChains()
 
-      expect(account.quoteSendTransaction).toHaveBeenCalledWith([DUMMY_APPROVE_TRANSACTION, DUMMY_SWAP_TRANSACTION], { paymasterToken: 'USDT' })
-      expect(account.sendTransaction).toHaveBeenCalledTimes(1)
-      expect(account.sendTransaction).toHaveBeenCalledWith([DUMMY_APPROVE_TRANSACTION, DUMMY_SWAP_TRANSACTION], { paymasterToken: 'USDT' })
-      expect(getTransactionReceiptMock).not.toHaveBeenCalled()
-
-      expect(result.id).toBe(DUMMY_SWAP_HASH)
-      expect(result.hash).toBe(DUMMY_SWAP_HASH)
-      expect(result.transactions).toEqual([
-        { hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'approval' },
-        { hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }
-      ])
-      expect(result.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 12_345n }, DUMMY_PROTOCOL_FEE])
+      await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+      await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.NOT_FOUND, status: 404, message: 'Fungible not found' })
     })
 
-    test('should send a single transaction when no approval is needed', async () => {
-      const result = await protocol.swidge(sameChainOptions)
+    test('should throw if the native coin of a chain has no deployment on it', async () => {
+      zerionFetchMock.mockImplementation(zerionApi({ byImplementation: { ...DUMMY_FUNGIBLES_BY_IMPLEMENTATION, dummychain: DUMMY_ETH } }))
 
-      expect(account.sendTransaction).toHaveBeenCalledWith([DUMMY_SWAP_TRANSACTION], {})
-      expect(result.transactions).toEqual([{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }])
+      const promise = createProtocol(undefined).getSupportedChains()
+
+      await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+      await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.INVALID_RESPONSE, message: "The Zerion API returned no native coin for chain ('dummychain')." })
     })
 
-    test('should quote the bundled user operation as a whole', async () => {
-      quotesResponse = { data: [makeQuote({ approve: true })] }
+    test('should throw if the Zerion API fails, and ask it again on the next call', async () => {
+      zerionFetchMock.mockImplementation(async () => jsonResponse({ errors: [{ title: 'Bad Request', detail: 'Malformed parameters' }] }, 400))
 
-      const quote = await protocol.quoteSwidge(sameChainOptions)
+      const protocol = createProtocol(undefined)
 
-      expect(account.quoteSendTransaction).toHaveBeenCalledWith([DUMMY_APPROVE_TRANSACTION, DUMMY_SWAP_TRANSACTION], undefined)
-      expect(quote.fees[0]).toEqual(DUMMY_NETWORK_FEE)
-    })
+      const promise = protocol.getSupportedChains()
 
-    test('should default token discovery to the configured chain', async () => {
-      const tokens = await protocol.getSupportedTokens()
+      await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+      await expect(promise).rejects.toMatchObject({ reason: ZerionErrorReason.BAD_REQUEST, code: 'Bad Request', status: 400, message: 'Malformed parameters' })
 
-      expect(tokens.map(token => token.chain)).toEqual(['ethereum', 'ethereum'])
-    })
+      zerionFetchMock.mockImplementation(zerionApi())
 
-    test.each([
-      [true, 'completed'],
-      [false, 'failed'],
-      [undefined, 'pending']
-    ])('should map the user operation success %s to %s', async (success, status) => {
-      account.getUserOperationReceipt = jest.fn().mockResolvedValue({ success })
-
-      const result = await protocol.getSwidgeStatus(`ethereum:ethereum:${DUMMY_SWAP_HASH}`)
-
-      expect(account.getUserOperationReceipt).toHaveBeenCalledWith(DUMMY_SWAP_HASH)
-      expect(getTransactionReceiptMock).not.toHaveBeenCalled()
-      expect(result.status).toBe(status)
-    })
-
-    test('should report a reverted user operation as failed even when the bundle succeeded', async () => {
-      getTransactionReceiptMock.mockResolvedValue({ status: 1 })
-      account.getUserOperationReceipt = jest.fn().mockResolvedValue({ success: false, receipt: { status: 1 } })
-
-      const result = await protocol.getSwidgeStatus(DUMMY_SWAP_HASH)
-
-      expect(result.status).toBe('failed')
-    })
-
-    test('should report a bridge with a successful user operation as pending', async () => {
-      account.getUserOperationReceipt = jest.fn().mockResolvedValue({ success: true })
-
-      const result = await protocol.getSwidgeStatus(`ethereum:base:${DUMMY_SWAP_HASH}`)
-
-      expect(result.status).toBe('pending')
-    })
-
-    test('should map an AA50 paymaster failure to a swidge error', async () => {
-      const failure = new Error('Not enough funds on the safe account to repay the paymaster.')
-      failure.name = 'TransactionError'
-      failure.reason = 'INSUFFICIENT_BALANCE'
-      account.sendTransaction.mockRejectedValue(failure)
-
-      const error = await rejectionOf(protocol.swidge(sameChainOptions))
-
-      expect(error).toBeInstanceOf(SwidgeError)
-      expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_BALANCE)
-      expect(error.cause).toBe(failure)
+      expect(await protocol.getSupportedChains()).toEqual(DUMMY_SUPPORTED_CHAINS)
     })
   })
 
-  describe('without an account', () => {
-    beforeEach(() => {
-      protocol = createProtocol(undefined)
+  describe('getSupportedTokens', () => {
+    const DUMMY_ETHEREUM_TOKENS = [
+      { token: 'eth', chain: 'ethereum', symbol: 'ETH', decimals: 18, name: 'Ethereum' },
+      { token: 'token-out-id', chain: 'ethereum', symbol: 'TOUT', decimals: 6, address: TOKEN_OUT.toLowerCase(), name: 'Token Out' }
+    ]
+
+    const DUMMY_BASE_TOKENS = [
+      { token: 'eth', chain: 'base', symbol: 'ETH', decimals: 18, name: 'Ethereum' },
+      { token: 'token-out-id', chain: 'base', symbol: 'TOUT', decimals: 6, address: TOKEN_OUT_ON_BASE, name: 'Token Out' }
+    ]
+
+    test('should list the top tokens of one chain', async () => {
+      const tokens = await createProtocol(undefined).getSupportedTokens({ fromChain: 'ethereum' })
+
+      expect(tokens).toEqual(DUMMY_ETHEREUM_TOKENS)
+      expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest('/v1/fungibles/?filter%5Bimplementation_chain_id%5D=ethereum&sort=-market_data.market_cap'))
     })
 
-    test('should list chains that support trading', async () => {
-      const chains = await protocol.getSupportedChains()
+    test('should list the tokens of the destination chain alone', async () => {
+      const tokens = await createProtocol(undefined).getSupportedTokens({ toChain: 8453 })
 
-      expect(chains).toEqual([
-        { id: 'ethereum', name: 'Ethereum', type: 'evm', nativeToken: 'ETH' },
-        { id: 'base', name: 'Base', type: 'evm', nativeToken: 'ETH' },
-        { id: 'solana', name: 'Solana', type: 'svm', nativeToken: 'SOL' }
-      ])
+      expect(tokens).toEqual(DUMMY_BASE_TOKENS)
+      expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest('/v1/fungibles/?filter%5Bimplementation_chain_id%5D=base&sort=-market_data.market_cap'))
     })
 
-    test('should resolve native tokens through the api for chains without a known symbol', async () => {
-      chainsResponse = { data: [...DUMMY_CHAINS, DUMMY_UNMAPPED_CHAIN] }
+    test('should list the tokens of both sides of a route, and ignore fromToken', async () => {
+      const tokens = await createProtocol(undefined).getSupportedTokens({ fromChain: 'ethereum', fromToken: TOKEN_IN, toChain: 'base' })
 
-      const chains = await protocol.getSupportedChains()
-
-      expect(chains[3]).toEqual({ id: 'dummychain', name: 'Dummy Chain', type: 'evm', nativeToken: 'DMY' })
-
-      const lookups = fetchMock.mock.calls
-        .map(([u]) => new URL(u))
-        .filter(u => u.pathname === '/v1/fungibles/by-implementation')
-        .map(u => u.searchParams.get('implementation'))
-
-      expect(lookups).toEqual(['dummychain'])
+      expect(tokens).toEqual([...DUMMY_ETHEREUM_TOKENS, ...DUMMY_BASE_TOKENS])
+      expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest('/v1/swap/fungibles/?input%5Bchain_id%5D=ethereum&output%5Bchain_id%5D=base&direction=input'))
+      expect(zerionFetchMock).toHaveBeenCalledWith(...zerionRequest('/v1/swap/fungibles/?input%5Bchain_id%5D=ethereum&output%5Bchain_id%5D=base&direction=output'))
     })
 
-    test('should fail when a native asset cannot be resolved', async () => {
-      chainsResponse = { data: [...DUMMY_CHAINS, DUMMY_GHOST_CHAIN] }
+    test('should list the tokens of Ethereum without an account', async () => {
+      const tokens = await createProtocol(undefined).getSupportedTokens()
 
-      const error = await rejectionOf(protocol.getSupportedChains())
-
-      expect(error).toBeInstanceOf(ProviderError)
-      expect(error.reason).toBe('NATIVE_ASSET_UNRESOLVED')
-      expect(error.cause).toBeInstanceOf(InvalidTokenError)
+      expect(tokens).toEqual(DUMMY_ETHEREUM_TOKENS)
     })
 
-    test('should propagate api failures while resolving native assets', async () => {
-      chainsResponse = { data: [...DUMMY_CHAINS, DUMMY_UNMAPPED_CHAIN] }
+    test('should list the tokens of the chain of the provider of the account', async () => {
+      rpcMock.mockImplementation(rpcAnswers({ eth_chainId: '0x2105' }))
 
-      jest.spyOn(protocol._client, 'getFungibleByImplementation').mockRejectedValue(new ZerionApiError('api_error', 'Try again', 503))
+      const tokens = await createProtocol(evmAccount()).getSupportedTokens()
 
-      const error = await rejectionOf(protocol.getSupportedChains())
-
-      expect(error).toBeInstanceOf(ZerionApiError)
-      expect(error.status).toBe(503)
+      expect(tokens).toEqual(DUMMY_BASE_TOKENS)
+      expect(rpcMock).toHaveBeenCalledWith(RPC_URL, 'eth_chainId', [])
     })
 
-    test('should list top tokens on a single chain by market cap', async () => {
-      const tokens = await protocol.getSupportedTokens({ fromChain: 'ethereum' })
+    test('should list the tokens of the configured chain of an ERC-4337 account', async () => {
+      const tokens = await createProtocol(erc4337Account()).getSupportedTokens()
 
-      expect(tokens).toEqual([
-        { token: 'eth', chain: 'ethereum', symbol: 'ETH', decimals: 18, name: 'Ethereum' },
-        { token: 'token-out-id', chain: 'ethereum', symbol: 'TOUT', decimals: 6, address: DUMMY_TOKEN_OUT.toLowerCase(), name: 'Token Out' }
-      ])
-
-      const url = new URL(fetchMock.mock.calls.find(([u]) => new URL(u).pathname === '/v1/fungibles/')[0])
-
-      expect(url.searchParams.get('filter[implementation_chain_id]')).toBe('ethereum')
-      expect(url.searchParams.get('sort')).toBe('-market_data.market_cap')
+      expect(tokens).toEqual(DUMMY_ETHEREUM_TOKENS)
     })
 
-    test('should default to ethereum when neither a chain filter nor an account is available', async () => {
-      const tokens = await protocol.getSupportedTokens()
+    test('should list the tokens of Ethereum for an account that has neither a provider nor a chain', async () => {
+      const tokens = await createProtocol(track(new WalletAccountReadOnlyEvm(ACCOUNT_ADDRESS))).getSupportedTokens()
 
-      expect(tokens.map(token => token.chain)).toEqual(['ethereum', 'ethereum'])
-    })
-
-    test('should list tokens on the destination chain only', async () => {
-      const tokens = await protocol.getSupportedTokens({ toChain: 8453 })
-
-      expect(tokens).toEqual([
-        { token: 'eth', chain: 'base', symbol: 'ETH', decimals: 18, name: 'Ethereum' },
-        { token: 'token-out-id', chain: 'base', symbol: 'TOUT', decimals: 6, address: DUMMY_TOKEN_OUT_BASE_ADDRESS, name: 'Token Out' }
-      ])
-    })
-
-    test('should list route tokens for a cross-chain pair', async () => {
-      const tokens = await protocol.getSupportedTokens({ fromChain: 'ethereum', toChain: 'base' })
-
-      expect(tokens).toEqual([
-        { token: 'eth', chain: 'ethereum', symbol: 'ETH', decimals: 18, name: 'Ethereum' },
-        { token: 'token-out-id', chain: 'ethereum', symbol: 'TOUT', decimals: 6, address: DUMMY_TOKEN_OUT.toLowerCase(), name: 'Token Out' },
-        { token: 'eth', chain: 'base', symbol: 'ETH', decimals: 18, name: 'Ethereum' },
-        { token: 'token-out-id', chain: 'base', symbol: 'TOUT', decimals: 6, address: DUMMY_TOKEN_OUT_BASE_ADDRESS, name: 'Token Out' }
-      ])
-
-      const routeCalls = fetchMock.mock.calls
-        .map(([u]) => new URL(u))
-        .filter(u => u.pathname === '/v1/swap/fungibles/')
-
-      expect(routeCalls.map(u => u.searchParams.get('direction')).sort()).toEqual(['input', 'output'])
-
-      for (const url of routeCalls) {
-        expect(url.searchParams.get('input[chain_id]')).toBe('ethereum')
-        expect(url.searchParams.get('output[chain_id]')).toBe('base')
-      }
+      expect(tokens).toEqual(DUMMY_ETHEREUM_TOKENS)
     })
 
     test.each([
-      [{ fromChain: 'unknownchain' }],
-      [{ toChain: 999_999 }],
-      [{ fromChain: 'ethereum', toChain: 'unknownchain' }]
-    ])('should return no tokens for an unsupported chain %o', async (options) => {
-      await expect(protocol.getSupportedTokens(options)).resolves.toEqual([])
+      [{ fromChain: 'unknown-chain' }],
+      [{ toChain: 'unknown-chain' }],
+      [{ fromChain: 'ethereum', toChain: 999 }]
+    ])('should return no tokens for a chain that Zerion does not support (%p)', async (options) => {
+      const tokens = await createProtocol(undefined).getSupportedTokens(options)
+
+      expect(tokens).toEqual([])
     })
 
-    test('should throw ProviderError when the api fails to list tokens', async () => {
-      fetchMock.mockImplementation(async (url) => {
-        const parsed = new URL(url)
+    test('should return no tokens if Zerion does not support the chain of the account', async () => {
+      rpcMock.mockImplementation(rpcAnswers({ eth_chainId: '0x89' }))
 
-        if (parsed.pathname === '/v1/chains/') return jsonResponse(chainsResponse)
+      const tokens = await createProtocol(evmAccount()).getSupportedTokens()
 
-        return jsonResponse({ errors: [{ title: 'internal_error', detail: 'boom' }] }, 400)
-      })
-
-      const error = await rejectionOf(protocol.getSupportedTokens({ fromChain: 'ethereum' }))
-
-      expect(error).toBeInstanceOf(ProviderError)
-      expect(error).toBeInstanceOf(ZerionApiError)
+      expect(tokens).toEqual([])
     })
 
-    test('should retry chain discovery after an api failure', async () => {
-      protocol = createProtocol(undefined, { maxRetries: 0 })
-      fetchMock.mockResolvedValueOnce(jsonResponse({ errors: [{ title: 'internal', detail: 'boom' }] }, 500))
+    test('should throw if the provider of the account cannot report its network', async () => {
+      const TIMEOUT = Object.assign(new Error('request timeout'), { code: 'TIMEOUT' })
+      rpcMock.mockImplementation(rpcAnswers({ eth_chainId: () => { throw TIMEOUT } }))
 
-      await expect(protocol.getSupportedChains()).rejects.toThrow(ZerionApiError)
+      const promise = createProtocol(evmAccount()).getSupportedTokens()
 
-      const chains = await protocol.getSupportedChains()
-
-      expect(chains).toHaveLength(3)
+      await expect(promise).rejects.toBeInstanceOf(ProviderError)
+      await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.REQUEST_TIMEOUT, message: 'The provider of the account could not report its network: request timeout' })
     })
 
-    test('should propagate api failures while listing chains', async () => {
-      fetchMock.mockResolvedValue(jsonResponse({ errors: [{ title: 'unauthenticated', detail: 'Invalid api key' }] }, 401))
+    test('should throw if the Zerion API fails to list the tokens', async () => {
+      const api = zerionApi()
+      zerionFetchMock.mockImplementation(async (url) => url.includes('/v1/fungibles/?')
+        ? jsonResponse({ errors: [{ title: 'Internal Error', detail: 'Something went wrong' }] }, 500)
+        : await api(url))
 
-      await expect(protocol.getSupportedChains()).rejects.toThrow(ZerionApiError)
-    })
+      const promise = createProtocol(undefined, { maxRetries: 0 }).getSupportedTokens({ fromChain: 'ethereum' })
 
-    test('should throw when quoting without an account', async () => {
-      await expect(protocol.quoteSwidge(sameChainOptions)).rejects.toThrow(ReadOnlyAccountRequiredError)
-    })
-
-    test('should throw when executing without an account', async () => {
-      await expect(protocol.swidge(sameChainOptions)).rejects.toThrow(AccountRequiredError)
-    })
-
-    test('should require a provider to track swidge status', async () => {
-      await expect(protocol.getSwidgeStatus(DUMMY_SWAP_HASH)).rejects.toThrow(ProviderRequiredError)
+      await expect(promise).rejects.toBeInstanceOf(ZerionApiError)
+      await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.INTERNAL_SERVER_ERROR, code: 'Internal Error', status: 500, message: 'Something went wrong' })
     })
   })
 })

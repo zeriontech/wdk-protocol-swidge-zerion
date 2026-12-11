@@ -14,16 +14,21 @@
 
 // Interactive demo for wdk-protocol-swidge-zerion.
 //
-//   node scripts/demo.js quote   --wallet <addr|ens> --sell eth --buy usdc --amount 0.1 [--chain base] [--to-chain arbitrum]
-//   node scripts/demo.js execute --sell eth --buy usdc --amount 0.01 [--chain base]        (requires SEED, asks to confirm)
+//   node scripts/demo.js quote   [--wallet <addr|ens>] --sell native --buy usdt --amount 0.1 [--chain base] [--to-chain arbitrum]
+//   node scripts/demo.js execute --sell native --buy usdt0 --amount 0.01 [--chain base]      (requires SEED, asks to confirm)
 //   node scripts/demo.js status  <swidge-id> [--chain base]
 //
 // Configuration comes from the environment or a local .env file:
 //   ZERION_API_KEY   required — https://dashboard.zerion.io
 //   SEED             only for `execute` — BIP-39 seed phrase of a TEST wallet
 //   RPC_<CHAIN>      optional RPC override, e.g. RPC_BASE=https://...
+//   LIVE_QUOTE_ADDRESS  wallet `quote` quotes as, unless --wallet is given
 //
-// `quote` is read-only and needs no keys: it quotes as any wallet address.
+// Token shortcuts: native (or eth) for the chain's native coin, usdt (USD₮) and
+// usdt0 (USD₮0); anything else is passed through as a Zerion fungible id or address.
+// --buy defaults to USD₮, or USD₮0 on chains without USD₮.
+//
+// `quote` is read-only and needs no seed: it quotes as the given wallet address.
 // `execute` signs and broadcasts a REAL transaction from the SEED wallet.
 
 'use strict'
@@ -36,7 +41,7 @@ import { WalletAccountEvm, WalletAccountReadOnlyEvm } from '@tetherto/wdk-wallet
 import { ProviderError } from '@tetherto/wdk-wallet/protocols'
 
 import ZerionProtocol, { ZerionApiClient } from '../index.js'
-import { toBaseUnits, fromBaseUnits } from '../src/amounts.js'
+import { formatUnits, parseUnits } from 'ethers'
 
 // Official public endpoints: some free rpcs (e.g. publicnode without a token)
 // reject receipt lookups for hashes they do not know yet, which breaks status
@@ -54,14 +59,10 @@ const RPC_DEFAULTS = {
 // Convenience symbols -> canonical Zerion fungible ids (chain-agnostic:
 // one id resolves to the right implementation on every supported chain).
 const SYMBOLS = {
-  eth: 'eth',
-  weth: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
-  usdc: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
-  usdt: '0xdac17f958d2ee523a2206206994597c13d831ec7',
-  usdt0: '8f0f869d-f6c8-45a2-b38c-47235b023430',
-  dai: '0x6b175474e89094c44da98b954eedeac495271d0f',
-  wbtc: '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599',
-  native: 'native'
+  native: 'native',
+  eth: 'native',
+  usdt: '0xdac17f958d2ee523a2206206994597c13d831ec7', // USD₮
+  usdt0: '8f0f869d-f6c8-45a2-b38c-47235b023430' // USD₮0
 }
 
 const CHAIN_ALIASES = { bsc: 'binance-smart-chain', mainnet: 'ethereum', gnosis: 'xdai' }
@@ -108,7 +109,7 @@ function tokenRef (input) {
 }
 
 async function resolveWallet (wallet) {
-  if (!wallet) return undefined
+  if (!wallet) fail('No wallet to quote as. Pass --wallet <address|ens> or set LIVE_QUOTE_ADDRESS.')
 
   if (/^0x[0-9a-fA-F]{40}$/.test(wallet)) return wallet
 
@@ -134,6 +135,14 @@ async function resolveWallet (wallet) {
   }
 
   fail(`'${wallet}' is not an address or ENS name.`)
+}
+
+// Default buy token: USD₮ where it exists on the chain, otherwise USD₮0.
+async function defaultBuyToken (client, chain) {
+  const response = await client.getFungible(SYMBOLS.usdt)
+  const implementations = response?.data?.attributes?.implementations ?? []
+
+  return implementations.some(i => i.chain_id === chain) ? 'usdt' : 'usdt0'
 }
 
 // The module speaks base units; the demo takes human amounts, so it resolves
@@ -177,14 +186,14 @@ function printQuote (quote, sellToken, buyToken) {
     const token = known[fee.token]
 
     return token
-      ? `${fromBaseUnits(fee.amount, token.decimals)} ${token.symbol}`
+      ? `${formatUnits(fee.amount, token.decimals)} ${token.symbol}`
       : `${fee.amount} base units of '${fee.token}'`
   }
 
   console.log('\n  Quote (best route across Zerion\'s aggregated sources):')
-  console.log(`    sell           ${fromBaseUnits(quote.fromTokenAmount, sellToken.decimals)} ${sellToken.symbol}`)
-  console.log(`    receive (est)  ${fromBaseUnits(quote.toTokenAmount, buyToken.decimals)} ${buyToken.symbol}`)
-  console.log(`    receive (min)  ${fromBaseUnits(quote.toTokenAmountMin, buyToken.decimals)} ${buyToken.symbol}`)
+  console.log(`    sell           ${formatUnits(quote.fromTokenAmount, sellToken.decimals)} ${sellToken.symbol}`)
+  console.log(`    receive (est)  ${formatUnits(quote.toTokenAmount, buyToken.decimals)} ${buyToken.symbol}`)
+  console.log(`    receive (min)  ${formatUnits(quote.toTokenAmountMin, buyToken.decimals)} ${buyToken.symbol}`)
 
   for (const fee of quote.fees) {
     console.log(`    fee            ${fee.description ?? fee.type} — ${feeAmount(fee)}${fee.included ? ' (included in rate)' : ''}`)
@@ -200,8 +209,8 @@ const { values: flags, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     wallet: { type: 'string' },
-    sell: { type: 'string', default: 'eth' },
-    buy: { type: 'string', default: 'usdc' },
+    sell: { type: 'string', default: 'native' },
+    buy: { type: 'string' },
     amount: { type: 'string', default: '0.1' },
     chain: { type: 'string', default: 'ethereum' },
     'to-chain': { type: 'string' },
@@ -224,11 +233,15 @@ const toChain = flags['to-chain'] ? chainSlug(flags['to-chain']) : undefined
 
 const client = new ZerionApiClient({ apiKey })
 
+if ((command === 'quote' || command === 'execute') && flags.buy === undefined) {
+  flags.buy = await defaultBuyToken(client, toChain ?? chain)
+}
+
 if (command === 'quote') {
   const rpcUrl = rpcFor(chain, flags.rpc)
-  const wallet = (await resolveWallet(flags.wallet)) ?? '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045'
+  const wallet = await resolveWallet(flags.wallet ?? process.env.LIVE_QUOTE_ADDRESS)
 
-  console.log(`\nQuoting as ${wallet} on ${chain}${toChain ? ` -> ${toChain}` : ''} (read-only, no keys)`)
+  console.log(`\nQuoting as ${wallet} on ${chain}${toChain ? ` -> ${toChain}` : ''} (read-only, nothing is signed)`)
 
   const account = new WalletAccountReadOnlyEvm(wallet, { provider: rpcUrl })
   const zerion = new ZerionProtocol(account, { apiKey })
@@ -244,7 +257,7 @@ if (command === 'quote') {
     toToken: buy,
     toChain,
     recipient: flags.recipient,
-    fromTokenAmount: toBaseUnits(flags.amount, sellToken.decimals),
+    fromTokenAmount: parseUnits(flags.amount, sellToken.decimals),
     slippage: flags.slippage ? Number(flags.slippage) / 100 : undefined
   })
 
@@ -278,7 +291,7 @@ if (command === 'quote') {
     toToken: buy,
     toChain,
     recipient: flags.recipient,
-    fromTokenAmount: toBaseUnits(flags.amount, sellToken.decimals),
+    fromTokenAmount: parseUnits(flags.amount, sellToken.decimals),
     slippage: flags.slippage ? Number(flags.slippage) / 100 : undefined
   }
 
@@ -314,7 +327,7 @@ if (command === 'quote') {
     try {
       status = (await zerion.getSwidgeStatus(result.id)).status
     } catch (err) {
-      if (!(err instanceof ProviderError) || err.reason !== 'RECEIPT_LOOKUP_FAILED') throw err
+      if (!(err instanceof ProviderError)) throw err
 
       console.log(`    ${new Date().toISOString()}  receipt lookup failed (${err.cause?.message ?? err.message}), retrying`)
       continue

@@ -26,26 +26,25 @@
   "main": "index.js",
   "type": "module",
   "types": "./types",
-  "sideEffects": false,
   "scripts": {
     "test:types": "tsc -p tsconfig.types-test.json",
     "demo": "node scripts/demo.js",
     "lint": "standard",
     "lint:fix": "standard --fix",
-    "test": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --testPathIgnorePatterns=/tests/live/",
-    "test:coverage": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --coverage --testPathIgnorePatterns=/tests/live/",
-    "test:live": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --runInBand tests/live",
+    "test": "cross-env NODE_OPTIONS=--experimental-vm-modules jest",
+    "test:coverage": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --coverage",
+    "test:live": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --runInBand tests/integration",
     "test:bare": "sh scripts/test-packed.sh bare",
     "test:packed": "sh scripts/test-packed.sh node"
   },
   "dependencies": {
     "@tetherto/wdk-wallet": "^1.0.0-beta.27",
-    "bare-node-runtime": "^1.1.4"
+    "@tetherto/wdk-wallet-evm": "^1.0.0-beta.29",
+    "@tetherto/wdk-wallet-evm-erc-4337": "^1.0.0-beta.29",
+    "bare-wdk-runtime": "^3.0.2"
   },
   "devDependencies": {
     "@tetherto/wdk": "1.0.0-beta.24",
-    "@tetherto/wdk-wallet-evm": "1.0.0-beta.29",
-    "@tetherto/wdk-wallet-evm-erc-4337": "1.0.0-beta.28",
     "cross-env": "10.1.0",
     "ethers": "6.17.0",
     "jest": "30.4.2",
