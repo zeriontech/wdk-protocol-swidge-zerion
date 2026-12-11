@@ -1283,7 +1283,7 @@ describe('ZerionProtocol', () => {
         expect(rpcMock).not.toHaveBeenCalledWith(RPC_URL, 'eth_sendRawTransaction', [SIGNED_SWAP])
       })
 
-      test('should throw with the approval if the swap reverts in the quote after the approval', async () => {
+      test('should throw with the approval if the swap reverts once the approval is confirmed', async () => {
         rpcMock.mockImplementation(rpcAnswers({
           eth_estimateGas: ([tx]) => {
             if (tx.to === TOKEN_IN.toLowerCase()) return '0xc350'
@@ -1298,7 +1298,7 @@ describe('ZerionProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
           reason: ZerionErrorReason.REVERTED,
-          message: 'The wallet could not quote the transaction: the transaction reverts.',
+          message: 'The wallet refused to send the transaction: the transaction reverts.',
           transactions: [{ hash: DUMMY_APPROVE_HASH, chain: 'ethereum', type: 'approval' }]
         })
       })
@@ -1602,6 +1602,63 @@ describe('ZerionProtocol', () => {
         })
       })
 
+      describe('when it holds the signed fee to maxNetworkFeeBps', () => {
+        // The priority fee is 1 gwei for the quote, then `later` gwei: the fee
+        // rate of 3 gwei (twice the base fee plus the priority fee) rises.
+        const risingPriorityFee = (...later) => {
+          const fees = [1n, ...later]
+
+          return () => ethers.toQuantity((fees.length > 1 ? fees.shift() : fees[0]) * 1_000_000_000n)
+        }
+
+        const sentTransactions = () => rpcMock.mock.calls
+          .filter(([, method]) => method === 'eth_sendRawTransaction')
+          .map(([, , [raw]]) => ethers.Transaction.from(raw))
+
+        test('should refuse to send the swap if its fee rises above maxNetworkFeeBps', async () => {
+          rpcMock.mockImplementation(rpcAnswers({ eth_maxPriorityFeePerGas: risingPriorityFee(2n) }))
+
+          const promise = createProtocol(evmAccount(), { maxNetworkFeeBps: 200 }).swidge(TOKEN_OPTIONS)
+
+          await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+          await expect(promise).rejects.toMatchObject({ message: 'The network fee (210.0 bps) exceeds maxNetworkFeeBps (200).', transactions: [] })
+          expect(rpcMock).not.toHaveBeenCalledWith(RPC_URL, 'eth_sendRawTransaction', expect.anything())
+        })
+
+        test('should sign the checked gas price on a network without EIP-1559 fees', async () => {
+          const { baseFeePerGas: _, ...LEGACY_BLOCK } = DUMMY_BLOCK
+          rpcMock.mockImplementation(rpcAnswers({ eth_getBlockByNumber: LEGACY_BLOCK }))
+
+          const result = await createProtocol(evmAccount(), { maxNetworkFeeBps: 200 }).swidge(TOKEN_OPTIONS)
+
+          expect(sentTransactions()).toEqual([expect.objectContaining({ type: 0, gasLimit: 210_000n, gasPrice: 2_000_000_000n })])
+          expect(result.fees[0].amount).toBe(420_000_000_000_000n)
+        })
+
+        test('should keep the estimate of Zerion for the swap free when it sends the approval', async () => {
+          // The approval rises from 37.5 to 62.5 bps: with the 250 bps that Zerion estimates for the swap, 312.5 bps.
+          rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: estimateGas, eth_maxPriorityFeePerGas: risingPriorityFee(3n) }))
+          zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
+
+          const promise = createProtocol(evmAccount(), { approvalPollIntervalMs: 0, maxNetworkFeeBps: 300 }).swidge(TOKEN_OPTIONS)
+
+          await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+          await expect(promise).rejects.toMatchObject({ message: 'The network fee (312.5 bps) exceeds maxNetworkFeeBps (300).', transactions: [] })
+          expect(rpcMock).not.toHaveBeenCalledWith(RPC_URL, 'eth_sendRawTransaction', expect.anything())
+        })
+
+        test('should send the swap after the approval if both fit maxNetworkFeeBps', async () => {
+          // 37.5 bps for the approval at 3 gwei, then 210 bps for the swap at 4 gwei: 247.5 bps.
+          rpcMock.mockImplementation(rpcAnswers({ eth_estimateGas: estimateGas, eth_maxPriorityFeePerGas: risingPriorityFee(1n, 2n) }))
+          zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ approve: true })] } }))
+
+          const result = await createProtocol(evmAccount(), { approvalPollIntervalMs: 0, maxNetworkFeeBps: 300 }).swidge(TOKEN_OPTIONS)
+
+          expect(sentTransactions().map(tx => tx.maxFeePerGas)).toEqual([3_000_000_000n, 4_000_000_000n])
+          expect(result.fees[0].amount).toBe(APPROVAL_FEE + 840_000_000_000_000n)
+        })
+      })
+
       test('should pass the fee cap error of the wallet through', async () => {
         const promise = createProtocol(evmAccount({ provider: RPC_URL, transactionMaxFee: 1n })).swidge(TOKEN_OPTIONS)
 
@@ -1679,6 +1736,39 @@ describe('ZerionProtocol', () => {
         })
         expect(bundlerMock).toHaveBeenCalledWith(BUNDLER_URL, 'eth_sendUserOperation', [SENT_BATCH_OPERATION, ENTRYPOINT])
         expect(rpcMock).not.toHaveBeenCalledWith(expect.anything(), 'eth_sendRawTransaction', expect.anything())
+      })
+
+      test('should refuse the user operation if its fee rises above maxNetworkFeeBps when the account builds it again', async () => {
+        // The quote of the operation costs 291.6 bps. Before the send, another operation takes its nonce, so the
+        // account builds it again, at a higher gas price.
+        let quoted = false
+        rpcMock.mockImplementation(rpcAnswers({
+          eth_gasPrice: () => quoted ? '0xee6b2800' : '0x77359400',
+          eth_call: () => '0x' + (quoted ? '01' : '00').padStart(64, '0')
+        }))
+        bundlerMock.mockImplementation(bundlerAnswers({
+          eth_estimateUserOperationGas: () => {
+            quoted = true
+
+            return DUMMY_BUNDLER_RESULTS.eth_estimateUserOperationGas
+          }
+        }))
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS, approve: true })] } }))
+
+        const promise = createProtocol(erc4337Account(), { maxNetworkFeeBps: 300 }).swidge(TOKEN_OPTIONS)
+
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({ message: 'Exceeded maximum fee cost for transaction operation.', transactions: [] })
+        expect(bundlerMock).not.toHaveBeenCalledWith(BUNDLER_URL, 'eth_sendUserOperation', expect.anything())
+      })
+
+      test('should send the user operation if its fee stays within maxNetworkFeeBps', async () => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS, approve: true })] } }))
+
+        const result = await createProtocol(erc4337Account(), { maxNetworkFeeBps: 300 }).swidge(TOKEN_OPTIONS)
+
+        expect(result.fees[0].amount).toBe(1_166_400_000_000_000n)
+        expect(bundlerMock).toHaveBeenCalledWith(BUNDLER_URL, 'eth_sendUserOperation', [SENT_BATCH_OPERATION, ENTRYPOINT])
       })
 
       test('should send a single call when no approval is needed', async () => {
@@ -1862,19 +1952,20 @@ describe('ZerionProtocol', () => {
 
         expect(result).toEqual({ status: 'cancelled', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
         expect(rpcMock.mock.calls.filter(([, method]) => method === 'eth_getTransactionReceipt')).toHaveLength(2)
-      })
+      }, 10_000)
 
-      test('should report a source transaction that was mined between two reads from its receipt', async () => {
-        let receipts = 0
+      test('should report a source transaction from its receipt if the node that answered first was behind', async () => {
+        // The receipt only shows up a block later; a read right away still misses it.
+        const minedAt = Date.now() + 1_000
         rpcMock.mockImplementation(rpcAnswers({
-          eth_getTransactionReceipt: ([hash]) => receipts++ === 0 ? null : rpcReceipt(hash),
+          eth_getTransactionReceipt: ([hash]) => Date.now() < minedAt ? null : rpcReceipt(hash),
           eth_getTransactionCount: '0x6'
         }))
 
         const result = await createProtocol(evmAccount()).getSwidgeStatus(DUMMY_SWAP_HASH)
 
         expect(result).toEqual({ status: 'completed', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
-      })
+      }, 10_000)
 
       test('should throw if no transaction exists for the id', async () => {
         rpcMock.mockImplementation(rpcAnswers({ eth_getTransactionReceipt: null, eth_getTransactionByHash: null }))
