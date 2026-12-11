@@ -253,7 +253,7 @@ function toToken (fungible, chain) {
     fungibleId: fungible.id,
     symbol: fungible.attributes.symbol ?? '',
     decimals: implementation.decimals,
-    address: implementation.address ?? null,
+    address: implementation.address || null,
     chain: chain.id
   }
 }
