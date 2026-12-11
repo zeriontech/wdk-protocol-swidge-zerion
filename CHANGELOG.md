@@ -79,6 +79,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A quote whose input amount differs from the request, or an ERC-20 swap that also sends native value, was executed.
 - An approval for more than the input amount (for example the maximum allowance) was sent.
 - A misconfigured account (configured for one chain, its provider on another) signed the quote for the wrong chain.
+- A swap of the native coin was rejected as sending unaccounted native value, because the Zerion API reports the native coin with an empty address instead of none.
 - One `dropped` reading reported `cancelled`, although the transaction may have been mined between two reads.
 - A wallet without `getTransaction` reported an unknown hash as `pending`; ids with two or more than three parts were accepted.
 - A typed provider timeout from the send was reported as a clean failure, although the transaction may have been broadcast.

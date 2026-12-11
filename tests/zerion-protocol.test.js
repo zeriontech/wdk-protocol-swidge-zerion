@@ -128,8 +128,8 @@ const DUMMY_ETH = {
     name: 'Ethereum',
     symbol: 'ETH',
     implementations: [
-      { chain_id: 'ethereum', address: null, decimals: 18 },
-      { chain_id: 'base', address: null, decimals: 18 }
+      { chain_id: 'ethereum', address: '', decimals: 18 },
+      { chain_id: 'base', address: '', decimals: 18 }
     ]
   }
 }
