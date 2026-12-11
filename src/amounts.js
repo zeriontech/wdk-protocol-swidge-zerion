@@ -12,64 +12,107 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+/**
+ * Conversions between the decimal strings of the Zerion API and amounts in base units.
+ *
+ * @internal
+ * @module
+ */
+
 'use strict'
 
-import { ValueError } from '@tetherto/wdk-wallet/protocols'
+import { ZerionApiError, ZerionErrorReason } from './errors.js'
 
-const DECIMAL_PATTERN = /^(\d+)?(?:\.(\d+))?$/
+const DECIMAL_PATTERN = /^(\d*)(?:\.(\d*))?$/
+
+const NUMBER_PATTERN = /^(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/
 
 /**
- * Converts a human-readable decimal string into base units.
- * Fractional digits beyond the token's precision are truncated.
+ * Creates the error for data of the Zerion API that the module cannot use.
  *
- * @param {string} quantity - Human-readable amount as a decimal string (e.g. '0.001').
- * @param {number} decimals - The token's number of decimal places.
- * @returns {bigint} The amount in base units.
+ * @internal
+ * @param {string} message - The error message.
+ * @param {unknown} [cause] - The error that the data caused, when there is one.
+ * @returns {ZerionApiError} The error.
  */
-export function toBaseUnits (quantity, decimals) {
-  if (typeof quantity !== 'string' || quantity.length === 0) {
-    throw new ValueError(`Invalid decimal amount: '${quantity}'.`)
-  }
-
-  const match = quantity.match(DECIMAL_PATTERN)
-
-  if (!match || (match[1] === undefined && match[2] === undefined)) {
-    throw new ValueError(`Invalid decimal amount: '${quantity}'.`)
-  }
-
-  const integer = match[1] ?? '0'
-  const fraction = (match[2] ?? '').slice(0, decimals).padEnd(decimals, '0')
-
-  return BigInt(integer) * 10n ** BigInt(decimals) + BigInt(fraction === '' ? '0' : fraction)
+export function invalidResponse (message, cause) {
+  return new ZerionApiError('invalid_response', message, 200, { reason: ZerionErrorReason.INVALID_RESPONSE, cause })
 }
 
 /**
- * Converts an amount in base units into a human-readable decimal string.
+ * Converts a decimal string of the Zerion API into base units. Fraction digits beyond the precision of the token are
+ * dropped.
  *
- * @param {number | bigint} amount - The amount in base units.
- * @param {number} decimals - The token's number of decimal places.
- * @returns {string} Human-readable amount as a decimal string.
+ * @internal
+ * @param {unknown} quantity - The decimal string, such as `'0.001'`.
+ * @param {number} decimals - The number of decimals of the token.
+ * @param {string} label - What the quantity is, for the error message.
+ * @returns {bigint} The amount in base units.
+ * @throws {ZerionApiError} If the quantity is not a decimal string.
  */
-export function fromBaseUnits (amount, decimals) {
-  if (typeof amount === 'number' && !Number.isSafeInteger(amount)) {
-    throw new ValueError('Numeric amounts must be safe integers; use bigint for larger values.')
+export function parseQuantity (quantity, decimals, label) {
+  const match = typeof quantity === 'string' ? DECIMAL_PATTERN.exec(quantity) : null
+
+  if (!match || (match[1] === '' && !match[2])) {
+    throw invalidResponse(`The Zerion API returned an invalid ${label} ('${quantity}').`)
   }
 
-  if (typeof amount !== 'number' && typeof amount !== 'bigint') {
-    throw new ValueError('Amounts must be provided as a safe integer or bigint.')
-  }
+  const fraction = (match[2] ?? '').slice(0, decimals).padEnd(decimals, '0')
 
-  const value = BigInt(amount)
+  return BigInt(match[1] || '0') * 10n ** BigInt(decimals) + BigInt(fraction || '0')
+}
 
-  if (value < 0n) {
-    throw new ValueError('Amounts must be positive.')
-  }
+/**
+ * Whether a decimal string of the Zerion API is zero.
+ *
+ * @internal
+ * @param {unknown} quantity - The decimal string.
+ * @returns {boolean} True if the quantity is a decimal string equal to zero.
+ */
+export function isZeroQuantity (quantity) {
+  return typeof quantity === 'string' && /^0*(?:\.0*)?$/.test(quantity) && /\d/.test(quantity)
+}
 
-  if (decimals === 0) return value.toString()
+/**
+ * Converts an amount in base units into the decimal string that the Zerion API expects.
+ *
+ * @internal
+ * @param {bigint} amount - The non-negative amount in base units.
+ * @param {number} decimals - The number of decimals of the token.
+ * @returns {string} The decimal string, without trailing zeros.
+ */
+export function formatQuantity (amount, decimals) {
+  if (decimals === 0) return amount.toString()
 
   const divisor = 10n ** BigInt(decimals)
-  const integer = value / divisor
-  const fraction = (value % divisor).toString().padStart(decimals, '0').replace(/0+$/, '')
+  const fraction = (amount % divisor).toString().padStart(decimals, '0').replace(/0+$/, '')
 
-  return fraction === '' ? integer.toString() : `${integer}.${fraction}`
+  return fraction === '' ? `${amount / divisor}` : `${amount / divisor}.${fraction}`
+}
+
+/**
+ * Converts a decimal fraction (`0.07`) into the exact decimal string of its percentage (`'7'`), without the rounding
+ * errors of a floating-point multiplication.
+ *
+ * @internal
+ * @param {number} value - The non-negative, finite decimal fraction.
+ * @returns {string} The percentage as a decimal string.
+ */
+export function toPercent (value) {
+  const [, integer, fraction = '', exponent = '0'] = NUMBER_PATTERN.exec(String(value))
+
+  let digits = `${integer}${fraction}`
+  let point = integer.length + Number(exponent) + 2
+
+  if (point <= 0) {
+    digits = `${'0'.repeat(1 - point)}${digits}`
+    point = 1
+  } else {
+    digits = digits.padEnd(point, '0')
+  }
+
+  const whole = digits.slice(0, point).replace(/^0+(?=\d)/, '')
+  const decimal = digits.slice(point).replace(/0+$/, '')
+
+  return decimal === '' ? whole : `${whole}.${decimal}`
 }

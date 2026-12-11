@@ -1,80 +1,135 @@
 import { describe, expect, test } from '@jest/globals'
 
-import { ProviderError, SwidgeError, SwidgeErrorReason, ISwidgeProtocol as SdkSwidgeInterface } from '@tetherto/wdk-wallet/protocols'
+import { ProviderErrorReason, WdkError } from '@tetherto/wdk-wallet'
 
-import DefaultExport, {
-  ISwidgeProtocol,
-  ZerionApiClient,
-  ZerionApiError,
-  ZerionProtocol,
-  ZerionQuoteError,
+import {
   NO_ROUTE_FOUND,
+  ProviderError,
+  SwidgeError,
+  SwidgeErrorReason,
+  ZerionApiError,
+  ZerionErrorReason,
+  ZerionQuoteError,
   toProviderErrorReason,
   toSwidgeErrorReason
 } from '../index.js'
 
-describe('module exports', () => {
-  test('should export the protocol as both default and named export', () => {
-    expect(ZerionProtocol).toBe(DefaultExport)
-    expect(typeof ZerionProtocol).toBe('function')
-  })
-
-  test('should re-export the swidge interface symbol from the wdk', () => {
-    expect(ISwidgeProtocol).toBe(SdkSwidgeInterface)
-  })
-
-  test('should export the api client', () => {
-    expect(typeof ZerionApiClient).toBe('function')
-  })
-})
-
 describe('ZerionApiError', () => {
-  test('should extend the wdk provider error', () => {
-    const cause = new Error('socket hang up')
-    const error = new ZerionApiError('NETWORK_ERROR', 'Request failed', 0, { url: 'https://api.zerion.io/v1/chains/', cause })
+  describe('constructor', () => {
+    test('should create an error with the code, status and details of a failed request', () => {
+      const BODY = { errors: [{ title: 'dummy-title', detail: 'dummy-detail' }] }
+      const CAUSE = new Error('dummy-cause')
+      const DETAILS = { url: 'https://dummy-api.url/v1/chains/', body: BODY, cause: CAUSE }
 
-    expect(error).toBeInstanceOf(ProviderError)
-    expect(error.name).toBe('ZerionApiError')
-    expect(error.message).toBe('Request failed')
-    expect(error.code).toBe('NETWORK_ERROR')
-    expect(error.reason).toBe('NETWORK_ERROR')
-    expect(error.status).toBe(0)
-    expect(error.cause).toBe(cause)
-    expect(error.details).toEqual({ url: 'https://api.zerion.io/v1/chains/', cause })
-  })
+      const error = new ZerionApiError('dummy-title', 'dummy-detail', 503, DETAILS)
 
-  test('should default to empty details', () => {
-    const error = new ZerionApiError('unauthenticated', 'Invalid api key', 401)
+      expect(error).toBeInstanceOf(ProviderError)
+      expect(error).toBeInstanceOf(WdkError)
+      expect(error.name).toBe('ZerionApiError')
+      expect(error.message).toBe('dummy-detail')
+      expect(error.code).toBe('dummy-title')
+      expect(error.status).toBe(503)
+      expect(error.reason).toBe(ProviderErrorReason.INTERNAL_SERVER_ERROR)
+      expect(error.cause).toBe(CAUSE)
+      expect(error.details).toEqual({ url: 'https://dummy-api.url/v1/chains/', body: BODY, cause: CAUSE })
+    })
 
-    expect(error.details).toEqual({})
-    expect(error.cause).toBeUndefined()
-    expect(error.reason).toBe('UNAUTHORIZED')
-    expect(error.code).toBe('unauthenticated')
+    test('should use the reason of the details over the reason of the status', () => {
+      const error = new ZerionApiError('REQUEST_TIMEOUT', 'dummy-message', 0, { reason: ProviderErrorReason.REQUEST_TIMEOUT })
+
+      expect(error.reason).toBe(ProviderErrorReason.REQUEST_TIMEOUT)
+      expect(error.details).toEqual({ reason: ProviderErrorReason.REQUEST_TIMEOUT })
+    })
+
+    test('should default the details to an empty object', () => {
+      const error = new ZerionApiError('dummy-title', 'dummy-detail', 401)
+
+      expect(error.reason).toBe(ProviderErrorReason.UNAUTHORIZED)
+      expect(error.cause).toBeUndefined()
+      expect(error.details).toEqual({})
+    })
   })
 })
 
 describe('ZerionQuoteError', () => {
-  test('should extend the wdk swidge error with a default reason', () => {
-    const error = new ZerionQuoteError('No routes available for the requested pair.')
+  describe('constructor', () => {
+    test('should create an error with the default reason', () => {
+      const error = new ZerionQuoteError('dummy-message')
 
-    expect(error).toBeInstanceOf(SwidgeError)
-    expect(error.name).toBe('ZerionQuoteError')
-    expect(error.reason).toBe('NO_ROUTE_FOUND')
-    expect(error.reason).toBe(NO_ROUTE_FOUND)
-    expect(error.code).toBeUndefined()
-    expect(error.hint).toBeUndefined()
-  })
-
-  test('should carry the api error context', () => {
-    const error = new ZerionQuoteError('Not enough balance', {
-      reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE,
-      code: 'not_enough_input_asset_balance',
-      hint: 'topup'
+      expect(error).toBeInstanceOf(SwidgeError)
+      expect(error).toBeInstanceOf(WdkError)
+      expect(error.name).toBe('ZerionQuoteError')
+      expect(error.message).toBe('dummy-message')
+      expect(error.reason).toBe('NO_ROUTE_FOUND')
+      expect(error.code).toBeUndefined()
+      expect(error.hint).toBeUndefined()
+      expect(error.cause).toBeUndefined()
     })
 
-    expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE)
-    expect(error.code).toBe('not_enough_input_asset_balance')
-    expect(error.hint).toBe('topup')
+    test('should create an error with the reason, code, hint and cause of the details', () => {
+      const CAUSE = new Error('dummy-cause')
+
+      const error = new ZerionQuoteError('dummy-message', {
+        reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE,
+        code: 'not_enough_input_asset_balance',
+        hint: 'topup',
+        cause: CAUSE
+      })
+
+      expect(error.message).toBe('dummy-message')
+      expect(error.reason).toBe(SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE)
+      expect(error.code).toBe('not_enough_input_asset_balance')
+      expect(error.hint).toBe('topup')
+      expect(error.cause).toBe(CAUSE)
+    })
+  })
+})
+
+describe('ZerionErrorReason', () => {
+  test('should hold the documented reasons', () => {
+    expect(ZerionErrorReason).toEqual({
+      NOT_FOUND: 'NOT_FOUND',
+      RATE_LIMITED: 'RATE_LIMITED',
+      BAD_REQUEST: 'BAD_REQUEST',
+      INVALID_RESPONSE: 'INVALID_RESPONSE',
+      RPC_ERROR: 'RPC_ERROR',
+      CHAIN_MISMATCH: 'CHAIN_MISMATCH',
+      BROADCAST_OUTCOME_UNKNOWN: 'BROADCAST_OUTCOME_UNKNOWN',
+      APPROVAL_TIMEOUT: 'APPROVAL_TIMEOUT',
+      NO_ROUTE_FOUND: 'NO_ROUTE_FOUND',
+      REVERTED: 'REVERTED',
+      APPROVAL_REVERTED: 'APPROVAL_REVERTED',
+      APPROVAL_DROPPED: 'APPROVAL_DROPPED',
+      INCOMPLETE_EXECUTION: 'INCOMPLETE_EXECUTION'
+    })
+  })
+
+  test('should be frozen', () => {
+    expect(Object.isFrozen(ZerionErrorReason)).toBe(true)
+  })
+})
+
+describe('NO_ROUTE_FOUND', () => {
+  test('should be the no route reason', () => {
+    expect(NO_ROUTE_FOUND).toBe('NO_ROUTE_FOUND')
+  })
+})
+
+describe('toProviderErrorReason', () => {
+  test.each([
+    [0, ProviderErrorReason.NETWORK_ERROR],
+    [400, 'BAD_REQUEST'],
+    [401, ProviderErrorReason.UNAUTHORIZED],
+    [403, ProviderErrorReason.FORBIDDEN],
+    [404, 'NOT_FOUND'],
+    [408, ProviderErrorReason.REQUEST_TIMEOUT],
+    [422, 'BAD_REQUEST'],
+    [429, 'RATE_LIMITED'],
+    [500, ProviderErrorReason.INTERNAL_SERVER_ERROR],
+    [503, ProviderErrorReason.INTERNAL_SERVER_ERROR],
+    [200, 'INVALID_RESPONSE']
+  ])('should map the status %d to %s', (status, reason) => {
+    expect(toProviderErrorReason(status)).toBe(reason)
   })
 })
 
@@ -82,24 +137,9 @@ describe('toSwidgeErrorReason', () => {
   test.each([
     ['not_enough_input_asset_balance', SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE],
     ['not_enough_base_asset_balance', SwidgeErrorReason.INSUFFICIENT_BALANCE],
-    ['no_routes', 'NO_ROUTE_FOUND'],
+    ['dummy-code', 'NO_ROUTE_FOUND'],
     [undefined, 'NO_ROUTE_FOUND']
-  ])('should map %s to %s', (code, reason) => {
+  ])('should map the code %s to %s', (code, reason) => {
     expect(toSwidgeErrorReason(code)).toBe(reason)
-  })
-})
-
-describe('toProviderErrorReason', () => {
-  test.each([
-    [0, 'NETWORK_ERROR'],
-    [401, 'UNAUTHORIZED'],
-    [403, 'FORBIDDEN'],
-    [408, 'REQUEST_TIMEOUT'],
-    [500, 'INTERNAL_SERVER_ERROR'],
-    [502, 'INTERNAL_SERVER_ERROR'],
-    [400, undefined],
-    [429, undefined]
-  ])('should map HTTP %s to %s', (status, reason) => {
-    expect(toProviderErrorReason(status)).toBe(reason)
   })
 })
