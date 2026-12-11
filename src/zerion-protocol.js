@@ -411,9 +411,14 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * Executes a swidge operation.
    *
    * When the input token is not approved yet, the approval is part of the swidge: an ERC-4337 account sends it with
-   * the swap in one user operation, a standard account sends it first, waits until it is confirmed, quotes the swap
-   * and checks `maxNetworkFeeBps` again, then sends the swap. The approval is always for the input amount, never more.
-   * The result lists every transaction sent.
+   * the swap in one user operation, a standard account sends it first, waits until it is confirmed, then sends the
+   * swap. The approval is always for the input amount, never more. The result lists every transaction sent.
+   *
+   * `maxNetworkFeeBps` also holds for the fee that the account signs, which the wallet estimates again when it sends:
+   * a standard account signs the gas limit and fee rate that are checked right before each send (the approval leaves
+   * the part of the cap that Zerion estimates for the swap), and an ERC-4337 account, which builds the quoted user
+   * operation again if the quote is too old or its nonce was taken, gets the cap as its `transactionMaxFee` for the
+   * call, unless its own is lower. If gas prices rise above the cap after the quote, nothing more is sent.
    *
    * An error thrown after the first transaction was sent carries `transactions`, the transactions sent so far. A
    * `ProviderError` with the reason `'BROADCAST_OUTCOME_UNKNOWN'` means the last transaction may have been broadcast:
@@ -440,7 +445,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
    * @throws {SwidgeError} If the swidge fails with an error: Zerion has no executable route or cannot meet
    *   `minAmountOut` (`ZerionQuoteError`), a transaction reverts, the account cannot pay the network fee, or the
    *   approval of a standard account reverts or is replaced.
-   * @throws {MaximumFeeExceededError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is set and the fee exceeds it.
+   * @throws {MaximumFeeExceededError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is set and the fee exceeds it, including
+   *   a network fee that rises above the cap before a send (an ERC-4337 account throws its own error for it).
    * @throws {MaximumFeeExceededError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is set and the Zerion API does not
    *   return the USD values (or, for a paymaster token, the price) needed to check it.
    */
@@ -461,15 +467,15 @@ export default class ZerionProtocol extends SwidgeProtocol {
 
     const quote = this._selectQuote(await this._client.getSwapQuotes(request))
 
-    const { mapped, swapTx, approveTx, networkFee } = await this._prepareQuote(quote, context, walletConfig)
+    const { mapped, swapTx, approveTx, networkFee, swapFeeEstimate } = await this._prepareQuote(quote, context, walletConfig)
 
-    const capped = settings.maxNetworkFeeBps !== undefined || settings.maxProtocolFeeBps !== undefined
+    this._enforceProtocolFeeCap(quote.attributes, settings.maxProtocolFeeBps)
 
-    if (capped) {
-      this._enforceProtocolFeeCap(quote.attributes, settings.maxProtocolFeeBps)
+    const networkCap = settings.maxNetworkFeeBps === undefined
+      ? undefined
+      : await this._networkFeeCap(quote.attributes, settings.maxNetworkFeeBps, networkFee, context.inputChain)
 
-      await this._enforceNetworkFeeCap(quote.attributes, settings.maxNetworkFeeBps, networkFee, context.inputChain)
-    }
+    networkCap?.assert(networkFee.amount)
 
     if (context.minAmountOut !== undefined && mapped.toTokenAmountMin < context.minAmountOut) {
       throw new ZerionQuoteError(
@@ -496,11 +502,28 @@ export default class ZerionProtocol extends SwidgeProtocol {
     // show whether it does.
     const mayRetry = typeof account.config.provider !== 'string'
 
-    const send = async (tx) => {
+    // The wallet estimates the fee again when it sends, and gas prices can rise
+    // after the quote: the fee that the account signs is held to the cap too.
+    // An erc-4337 account refuses an operation above its transactionMaxFee.
+    const limit = networkCap?.limit
+    const ownMaxFee = walletConfig.transactionMaxFee ?? account.config.transactionMaxFee
+    const sendConfig = erc4337 && limit !== undefined
+      ? { ...walletConfig, transactionMaxFee: ownMaxFee !== undefined && BigInt(ownMaxFee) < limit ? ownMaxFee : limit }
+      : walletConfig
+
+    // `reserved` is the part of the cap that the other transaction of the swidge takes.
+    const send = async (tx, reserved = 0n) => {
       try {
-        return erc4337
-          ? await /** @type {WalletAccountEvmErc4337} */ (account).sendTransaction(tx, walletConfig)
-          : await /** @type {WalletAccountEvm} */ (account).sendTransaction(tx)
+        if (erc4337) return await /** @type {WalletAccountEvmErc4337} */ (account).sendTransaction(tx, sendConfig)
+
+        if (limit === undefined) return await /** @type {WalletAccountEvm} */ (account).sendTransaction(tx)
+
+        // A standard account signs the gas limit and fee rate that are checked here.
+        const priced = await this._withCurrentGas(tx)
+
+        networkCap.assert(reserved + priced.fee)
+
+        return await /** @type {WalletAccountEvm} */ (account).sendTransaction(priced.tx)
       } catch (err) {
         // The only catch of this module that is not selective. A send can fail
         // after the node or the bundler received the transaction, so only an
@@ -534,23 +557,18 @@ export default class ZerionProtocol extends SwidgeProtocol {
         paidFees.push(sent.fee)
       } else {
         if (approveTx) {
-          const approval = await send(approveTx)
+          // The approval leaves the part of the cap that Zerion estimates for the swap.
+          const approval = await send(approveTx, swapFeeEstimate)
 
           transactions.push({ hash: approval.hash, chain, type: 'approval' })
           paidFees.push(approval.fee)
 
           await this._waitForApproval(approval.hash, settings)
-
-          // The swap could not be simulated before the approval was confirmed:
-          // quote it now, and check the network fee cap with its real cost.
-          const swapFee = await this._quoteWithWallet(swapTx, undefined)
-
-          if (capped) {
-            await this._enforceNetworkFeeCap(quote.attributes, settings.maxNetworkFeeBps, { ...networkFee, amount: approval.fee + swapFee }, context.inputChain)
-          }
         }
 
-        const sent = await send(swapTx)
+        // After an approval, the swap is priced for the first time here: the
+        // send checks its real cost together with the fee of the approval.
+        const sent = await send(swapTx, paidFees[0] ?? 0n)
 
         hash = sent.hash
 
@@ -1093,6 +1111,9 @@ export default class ZerionProtocol extends SwidgeProtocol {
 
     let amount
 
+    // The part of `amount` that the estimate of Zerion covers.
+    let swapFeeEstimate
+
     if (!erc4337 && approveTx) {
       // The swap cannot be simulated before the approval is on chain, so the
       // wallet quotes the approval and the estimate of Zerion covers the swap.
@@ -1100,7 +1121,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
         throw invalidResponse('The executable quote has no network fee estimate for the swap that follows the approval.')
       }
 
-      amount = await this._quoteWithWallet(approveTx, undefined) + parseQuantity(apiQuantity, networkFeeToken.decimals, 'network fee')
+      swapFeeEstimate = parseQuantity(apiQuantity, networkFeeToken.decimals, 'network fee')
+      amount = await this._quoteWithWallet(approveTx, undefined) + swapFeeEstimate
     } else {
       amount = erc4337
         ? await this._quoteWithWallet(approveTx ? [approveTx, swapTx] : [swapTx], walletConfig)
@@ -1119,7 +1141,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
       mapped: this._mapQuote(attributes, context, networkFee, fees),
       swapTx,
       approveTx,
-      networkFee
+      networkFee,
+      swapFeeEstimate
     }
   }
 
@@ -1377,13 +1400,18 @@ export default class ZerionProtocol extends SwidgeProtocol {
     }
   }
 
-  /** @private */
-  async _enforceNetworkFeeCap (attributes, cap, networkFee, chain) {
-    if (cap === undefined) return
-
+  /**
+   * Prices the network fee for `maxNetworkFeeBps`. Returns a check of a network fee amount (in the unit of
+   * `networkFee`) against the cap, and the largest amount that the cap allows, which is undefined when the fee has
+   * no price or the cap allows any amount.
+   *
+   * @private
+   */
+  async _networkFeeCap (attributes, cap, networkFee, chain) {
     const inputUsd = this._inputUsd(attributes)
 
-    let networkUsd = 0
+    /** @type {(amount: bigint) => number} */
+    let toUsd = () => 0
 
     if (networkFee.paidInPaymasterToken) {
       const { amount, token } = networkFee
@@ -1395,7 +1423,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
           throw new MaximumFeeExceededError(`maxNetworkFeeBps cannot be verified because the paymaster token ('${token.address}') has no known decimals or USD price.`)
         }
 
-        networkUsd = Number(formatQuantity(amount, token.decimals)) * usdPrice
+        toUsd = (value) => Number(formatQuantity(value, token.decimals)) * usdPrice
       }
     } else {
       const reportedUsd = attributes.network_fee?.amount?.usd_value
@@ -1411,15 +1439,52 @@ export default class ZerionProtocol extends SwidgeProtocol {
           throw new MaximumFeeExceededError('maxNetworkFeeBps cannot be verified from a zero provider network-fee estimate.')
         }
       } else {
-        // The estimate of the wallet, priced at the rate of the estimate of Zerion.
-        networkUsd = reportedUsd * Number(networkFee.amount) / Number(apiAmount)
+        // Amounts of the wallet, priced at the rate of the estimate of Zerion.
+        toUsd = (value) => reportedUsd * Number(value) / Number(apiAmount)
       }
     }
 
-    const bps = (networkUsd / inputUsd) * BASIS_POINTS
+    const capBps = feeCapToNumber(cap)
 
-    if (bps > feeCapToNumber(cap)) {
-      throw new MaximumFeeExceededError(`The network fee (${bps.toFixed(1)} bps) exceeds maxNetworkFeeBps (${cap}).`)
+    const assert = (/** @type {bigint} */ amount) => {
+      const bps = (toUsd(amount) / inputUsd) * BASIS_POINTS
+
+      if (bps > capBps) {
+        throw new MaximumFeeExceededError(`The network fee (${bps.toFixed(1)} bps) exceeds maxNetworkFeeBps (${cap}).`)
+      }
+    }
+
+    const allowed = capBps / ((toUsd(1n) / inputUsd) * BASIS_POINTS)
+
+    // Never below the quoted fee that passed the check, whatever the rounding.
+    const limit = Number.isFinite(allowed)
+      ? [BigInt(Math.floor(allowed)), networkFee.amount].reduce((a, b) => a > b ? a : b)
+      : undefined
+
+    return { assert, limit }
+  }
+
+  /**
+   * Fixes the gas limit and the fee rate of a transaction of a standard account at the current values of the network,
+   * which the account would read itself when it sends, and returns the fee that the account then signs.
+   *
+   * @private
+   * @param {EvmTransaction} tx - The transaction.
+   * @returns {Promise<{ tx: EvmTransaction, fee: bigint }>} The transaction with its gas fields, and its maximum fee.
+   */
+  async _withCurrentGas (tx) {
+    const provider = /** @type {*} */ (this._provider)
+    const from = await /** @type {WalletAccountEvm} */ (this._account).getAddress()
+
+    const [gasLimit, feeData] = await Promise.all([provider.estimateGas({ from, ...tx }), provider.getFeeData()])
+
+    const rate = feeData.maxFeePerGas != null
+      ? { maxFeePerGas: feeData.maxFeePerGas, maxPriorityFeePerGas: feeData.maxPriorityFeePerGas }
+      : { gasPrice: feeData.gasPrice }
+
+    return {
+      tx: { ...tx, gasLimit, ...rate },
+      fee: gasLimit * (rate.maxFeePerGas ?? rate.gasPrice)
     }
   }
 }

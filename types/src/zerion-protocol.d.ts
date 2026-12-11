@@ -84,9 +84,14 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * Executes a swidge operation.
      *
      * When the input token is not approved yet, the approval is part of the swidge: an ERC-4337 account sends it with
-     * the swap in one user operation, a standard account sends it first, waits until it is confirmed, quotes the swap
-     * and checks `maxNetworkFeeBps` again, then sends the swap. The approval is always for the input amount, never more.
-     * The result lists every transaction sent.
+     * the swap in one user operation, a standard account sends it first, waits until it is confirmed, then sends the
+     * swap. The approval is always for the input amount, never more. The result lists every transaction sent.
+     *
+     * `maxNetworkFeeBps` also holds for the fee that the account signs, which the wallet estimates again when it sends:
+     * a standard account signs the gas limit and fee rate that are checked right before each send (the approval leaves
+     * the part of the cap that Zerion estimates for the swap), and an ERC-4337 account, which builds the quoted user
+     * operation again if the quote is too old or its nonce was taken, gets the cap as its `transactionMaxFee` for the
+     * call, unless its own is lower. If gas prices rise above the cap after the quote, nothing more is sent.
      *
      * An error thrown after the first transaction was sent carries `transactions`, the transactions sent so far. A
      * `ProviderError` with the reason `'BROADCAST_OUTCOME_UNKNOWN'` means the last transaction may have been broadcast:
@@ -113,7 +118,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @throws {SwidgeError} If the swidge fails with an error: Zerion has no executable route or cannot meet
      *   `minAmountOut` (`ZerionQuoteError`), a transaction reverts, the account cannot pay the network fee, or the
      *   approval of a standard account reverts or is replaced.
-     * @throws {MaximumFeeExceededError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is set and the fee exceeds it.
+     * @throws {MaximumFeeExceededError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is set and the fee exceeds it, including
+     *   a network fee that rises above the cap before a send (an ERC-4337 account throws its own error for it).
      * @throws {MaximumFeeExceededError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is set and the Zerion API does not
      *   return the USD values (or, for a paymaster token, the price) needed to check it.
      */
