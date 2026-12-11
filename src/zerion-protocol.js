@@ -171,6 +171,7 @@ const ERC20_APPROVE_DATA_LENGTH = 2 + 8 + 64 + 64
 
 const DEFAULT_APPROVAL_POLL_INTERVAL_MS = 3_000
 const DEFAULT_APPROVAL_TIMEOUT_MS = 180_000
+const DROPPED_RECHECK_DELAY_MS = 3_000
 const NATIVE_SYMBOL_CONCURRENCY = 4
 const BASIS_POINTS = 10_000
 
@@ -647,9 +648,13 @@ export default class ZerionProtocol extends SwidgeProtocol {
     let receipt = await this._getTransaction(id, hash)
 
     // The wallet reads 'dropped' when the nonce of the account is above the
-    // nonce of the transaction, which is also true when the transaction was
-    // mined between its two reads. Read it again before reporting it.
+    // nonce of the transaction. That is also true when the transaction was
+    // mined between its two reads, or when a load-balanced rpc answers them
+    // from two nodes and the one without the receipt is a block behind. Read
+    // it again a few seconds later before reporting it.
     if (receipt.finality === 'dropped') {
+      await sleep(DROPPED_RECHECK_DELAY_MS)
+
       receipt = await this._getTransaction(id, hash)
 
       if (receipt.finality === 'dropped') return { status: 'cancelled', transactions }

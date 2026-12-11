@@ -252,7 +252,7 @@ The constructor throws `ValueError` when there is neither an API key nor a clien
 | `pending` | The source transaction is known but not yet mined, **or** a cross-chain source transaction succeeded | Destination settlement is executed by the routed bridge provider (typically within the quote's `estimatedDuration`) and is not tracked by the Zerion API |
 | `completed` | A same-chain swap's transaction succeeded | |
 | `failed` | The source transaction reverted | For ERC-4337 accounts, the user operation's own `success` flag decides, not the bundle transaction's status |
-| `cancelled` | The source transaction was replaced by another transaction with the same nonce (a speed-up or a cancel in another wallet) | The module reads the transaction twice before it reports this, because the replacement check also matches a transaction that is mined between two reads. A speed-up executes the swap under a new hash, so check the account's latest transactions before you retry |
+| `cancelled` | The source transaction was replaced by another transaction with the same nonce (a speed-up or a cancel in another wallet) | The module reads the transaction a second time, three seconds later, before it reports this, because the replacement check also matches a transaction that was just mined, for example when a load-balanced RPC answers from a node that is a block behind. A speed-up executes the swap under a new hash, so check the account's latest transactions before you retry |
 | `action-required` | never | Approvals are executed by the module, no user action is pending |
 | `refund-pending`, `refunded` | never | Bridge refunds go to the sending wallet and are not exposed by the Zerion API |
 | `expired` | never | Quotes are executed immediately; there is no order book |

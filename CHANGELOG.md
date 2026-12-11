@@ -35,7 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Provider failures carry the reason of the failure (`REQUEST_TIMEOUT`, `NETWORK_ERROR`, `INTERNAL_SERVER_ERROR`, `RPC_ERROR`, `INVALID_RESPONSE`) instead of the reasons `SEND_FAILED`, `ESTIMATION_FAILED`, `RECEIPT_LOOKUP_FAILED`, `NETWORK_DETECTION_FAILED`, `APPROVAL_LOOKUP_FAILED` and `NATIVE_ASSET_UNRESOLVED`, which are gone. The message names the operation.
 - A transaction that reverts in the wallet's simulation throws `SwidgeError` with reason `REVERTED` instead of `ProviderError`; a reverted approval throws `SwidgeError` with reason `APPROVAL_REVERTED`.
 - A typed `ProviderError` from the wallet's send (for example a timeout) counts as an unknown broadcast outcome; only input and state errors, and insufficient funds, prove a refusal.
-- `getSwidgeStatus` reads the status through the account's `getTransaction` for both account types, and reports `cancelled` only after two readings agree. Ids must be a bare hash or `fromChain:toChain:hash`.
+- `getSwidgeStatus` reads the status through the account's `getTransaction` for both account types, and reports `cancelled` only after two readings three seconds apart agree. Ids must be a bare hash or `fromChain:toChain:hash`.
 - The approval of a standard account is awaited through `getTransaction`: a replaced approval throws `SwidgeError` with reason `APPROVAL_DROPPED`, and provider failures are retried until `approvalTimeoutMs`.
 - The approval is always for exactly the input amount, even when the API asks for more.
 - A token address resolves only as a deployment on its chain; the fallback to a Zerion fungible id of the same form is gone.
@@ -82,6 +82,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A swap of the native coin was rejected as sending unaccounted native value, because the Zerion API reports the native coin with an empty address instead of none.
 - `maxNetworkFeeBps` was only checked against the quote: the wallet estimates the fee again when it sends, so a rise in gas prices between the quote and the send could make the account sign a higher fee. The cap now also holds for the fee that the account signs: a standard account signs the gas limit and fee rate checked right before each send, and an ERC-4337 account gets the cap as its `transactionMaxFee` for the call, which applies when the account builds the quoted user operation again before it sends it.
 - One `dropped` reading reported `cancelled`, although the transaction may have been mined between two reads.
+- A bridge that had just been sent could read as `cancelled` when a load-balanced RPC answered from a node that was a block behind; the second reading now comes three seconds after the first.
 - A wallet without `getTransaction` reported an unknown hash as `pending`; ids with two or more than three parts were accepted.
 - A typed provider timeout from the send was reported as a clean failure, although the transaction may have been broadcast.
 - An error after a send could lose the hashes of the sent transactions when it could not carry them.

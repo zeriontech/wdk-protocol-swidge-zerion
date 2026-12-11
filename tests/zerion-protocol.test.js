@@ -1952,19 +1952,20 @@ describe('ZerionProtocol', () => {
 
         expect(result).toEqual({ status: 'cancelled', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
         expect(rpcMock.mock.calls.filter(([, method]) => method === 'eth_getTransactionReceipt')).toHaveLength(2)
-      })
+      }, 10_000)
 
-      test('should report a source transaction that was mined between two reads from its receipt', async () => {
-        let receipts = 0
+      test('should report a source transaction from its receipt if the node that answered first was behind', async () => {
+        // The receipt only shows up a block later; a read right away still misses it.
+        const minedAt = Date.now() + 1_000
         rpcMock.mockImplementation(rpcAnswers({
-          eth_getTransactionReceipt: ([hash]) => receipts++ === 0 ? null : rpcReceipt(hash),
+          eth_getTransactionReceipt: ([hash]) => Date.now() < minedAt ? null : rpcReceipt(hash),
           eth_getTransactionCount: '0x6'
         }))
 
         const result = await createProtocol(evmAccount()).getSwidgeStatus(DUMMY_SWAP_HASH)
 
         expect(result).toEqual({ status: 'completed', transactions: [{ hash: DUMMY_SWAP_HASH, chain: 'ethereum', type: 'source' }] })
-      })
+      }, 10_000)
 
       test('should throw if no transaction exists for the id', async () => {
         rpcMock.mockImplementation(rpcAnswers({ eth_getTransactionReceipt: null, eth_getTransactionByHash: null }))
