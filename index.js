@@ -50,6 +50,14 @@
 
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeExactOutOptions} SwidgeExactOutOptions */
 
+/** @typedef {import('@tetherto/wdk-wallet/protocols').SwapOptions} SwapOptions */
+
+/** @typedef {import('@tetherto/wdk-wallet/protocols').SwapResult} SwapResult */
+
+/** @typedef {import('@tetherto/wdk-wallet/protocols').BridgeOptions} BridgeOptions */
+
+/** @typedef {import('@tetherto/wdk-wallet/protocols').BridgeResult} BridgeResult */
+
 /** @typedef {import('@tetherto/wdk-wallet-evm-erc-4337').EvmErc4337WalletPaymasterTokenConfig} EvmErc4337WalletPaymasterTokenConfig */
 
 /** @typedef {import('@tetherto/wdk-wallet-evm-erc-4337').EvmErc4337WalletSponsorshipPolicyConfig} EvmErc4337WalletSponsorshipPolicyConfig */

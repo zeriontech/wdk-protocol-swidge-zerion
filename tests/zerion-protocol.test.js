@@ -589,6 +589,15 @@ describe('ZerionProtocol', () => {
       expect(error).toMatchObject({ message })
     })
 
+    test('should throw if the configuration has both an API key and a client', () => {
+      const client = new ZerionApiClient({ apiKey: API_KEY, fetch: zerionFetchMock })
+
+      const error = thrownBy(() => new ZerionProtocol(undefined, { apiKey: 'zk_other', client }))
+
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: "The 'apiKey' and 'client' options cannot be used together: the client has its own API key." })
+    })
+
     test('should send every request through a given client', async () => {
       const CLIENT_FETCH = jest.fn(zerionApi())
 

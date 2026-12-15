@@ -7,6 +7,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @param {undefined} [account] - The wallet account to use to interact with the protocol.
      * @param {ZerionProtocolConfig} [config] - The Zerion protocol configuration.
      * @throws {ValueError} If the configuration has neither an API key nor a Zerion API client.
+     * @throws {ValueError} If the configuration has both an API key and a Zerion API client.
      * @throws {ValueError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is not a finite, non-negative number or bigint.
      * @throws {ValueError} If `slippagePercent` is not a finite number from 0 up to (not including) 100.
      * @throws {ValueError} If `approvalPollIntervalMs` or `approvalTimeoutMs` is not a finite, non-negative number.
@@ -20,6 +21,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @param {IWalletAccountReadOnly} account - The wallet account to use to interact with the protocol.
      * @param {ZerionProtocolConfig} [config] - The Zerion protocol configuration.
      * @throws {ValueError} If the configuration has neither an API key nor a Zerion API client.
+     * @throws {ValueError} If the configuration has both an API key and a Zerion API client.
      * @throws {ValueError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is not a finite, non-negative number or bigint.
      * @throws {ValueError} If `slippagePercent` is not a finite number from 0 up to (not including) 100.
      * @throws {ValueError} If `approvalPollIntervalMs` or `approvalTimeoutMs` is not a finite, non-negative number.
@@ -33,6 +35,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @param {IWalletAccount} account - The wallet account to use to interact with the protocol.
      * @param {ZerionProtocolConfig} [config] - The Zerion protocol configuration.
      * @throws {ValueError} If the configuration has neither an API key nor a Zerion API client.
+     * @throws {ValueError} If the configuration has both an API key and a Zerion API client.
      * @throws {ValueError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is not a finite, non-negative number or bigint.
      * @throws {ValueError} If `slippagePercent` is not a finite number from 0 up to (not including) 100.
      * @throws {ValueError} If `approvalPollIntervalMs` or `approvalTimeoutMs` is not a finite, non-negative number.
@@ -74,10 +77,11 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @throws {ValueError} If Zerion does not support the chain of the account.
      * @throws {InvalidTokenError} If Zerion does not know a token, or the token has no deployment on its chain.
      * @throws {ProviderRequiredError} If the account is not connected to a provider.
-     * @throws {ProviderError} If the Zerion API or the provider of the account fails; the Zerion API fails with the
-     *   sub-class `ZerionApiError`.
-     * @throws {SwidgeError} If the swidge fails with an error: Zerion has no executable route (`ZerionQuoteError`), the
-     *   transaction reverts, or the account cannot pay the network fee.
+     * @throws {ProviderError} If the provider of the account fails.
+     * @throws {ZerionApiError} If the Zerion API fails or returns data that the module cannot use (a `ProviderError`).
+     * @throws {SwidgeError} If the transaction reverts in the quote of the wallet, or the account cannot pay the network
+     *   fee.
+     * @throws {ZerionQuoteError} If Zerion has no executable route (a `SwidgeError`).
      */
     quoteSwidge(options: ZerionSwidgeOptions): Promise<SwidgeQuote>;
     /**
@@ -107,12 +111,12 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @throws {ValueError} If Zerion does not support the chain of the account.
      * @throws {InvalidTokenError} If Zerion does not know a token, or the token has no deployment on its chain.
      * @throws {ProviderRequiredError} If the account is not connected to a provider.
-     * @throws {ProviderError} If the Zerion API or the provider of the account fails, or the provider is on another chain
-     *   than the quote (`'CHAIN_MISMATCH'`); `'BROADCAST_OUTCOME_UNKNOWN'` means that the last transaction may have been
-     *   broadcast.
-     * @throws {SwidgeError} If the swidge fails with an error: Zerion has no executable route or cannot meet
-     *   `minAmountOut` (`ZerionQuoteError`), a transaction reverts, the account cannot pay the network fee, or the
-     *   approval of a standard account reverts or is replaced.
+     * @throws {ProviderError} If the provider of the account fails, or is on another chain than the quote
+     *   (`'CHAIN_MISMATCH'`); `'BROADCAST_OUTCOME_UNKNOWN'` means that the last transaction may have been broadcast.
+     * @throws {ZerionApiError} If the Zerion API fails or returns data that the module cannot use (a `ProviderError`).
+     * @throws {SwidgeError} If a transaction reverts, the account cannot pay the network fee, or the approval of a
+     *   standard account reverts or is replaced.
+     * @throws {ZerionQuoteError} If Zerion has no executable route or cannot meet `minAmountOut` (a `SwidgeError`).
      * @throws {MaximumFeeExceededError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is set and the fee exceeds it.
      * @throws {MaximumFeeExceededError} If `maxNetworkFeeBps` or `maxProtocolFeeBps` is set and the Zerion API does not
      *   return the USD values (or, for a paymaster token, the price) needed to check it.
@@ -138,7 +142,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @throws {NoSuchElementError} If no transaction exists for the id.
      * @throws {ProviderRequiredError} If the protocol was created without a wallet account.
      * @throws {ProviderRequiredError} If the account is not connected to a provider.
-     * @throws {ProviderError} If the Zerion API or the provider of the account fails.
+     * @throws {ProviderError} If the provider of the account fails.
+     * @throws {ZerionApiError} If the Zerion API fails to return the chains (a `ProviderError`).
      */
     getSwidgeStatus(id: string, options?: ZerionSwidgeStatusOptions): Promise<ZerionSwidgeStatusResult>;
     /**
@@ -148,7 +153,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * others are looked up through the Zerion API.
      *
      * @returns {Promise<ZerionSwidgeSupportedChain[]>} The supported chains.
-     * @throws {ProviderError} If the Zerion API fails to return the chains or the native coin of a chain.
+     * @throws {ZerionApiError} If the Zerion API fails to return the chains or the native coin of a chain (a
+     *   `ProviderError`).
      */
     getSupportedChains(): Promise<ZerionSwidgeSupportedChain[]>;
     /**
@@ -163,8 +169,8 @@ export default class ZerionProtocol extends SwidgeProtocol {
      * @param {ZerionSwidgeSupportedTokensOptions} [options] - Optional filters for chain- or route-scoped token
      *   discovery.
      * @returns {Promise<ZerionSwidgeSupportedToken[]>} The supported tokens.
-     * @throws {ProviderError} If the Zerion API fails to return the tokens, or the provider of the account fails to
-     *   report its network.
+     * @throws {ProviderError} If the provider of the account fails to report its network.
+     * @throws {ZerionApiError} If the Zerion API fails to return the chains or the tokens (a `ProviderError`).
      */
     getSupportedTokens(options?: ZerionSwidgeSupportedTokensOptions): Promise<ZerionSwidgeSupportedToken[]>;
     /** @private */

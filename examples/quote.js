@@ -22,6 +22,7 @@ import { WalletAccountReadOnlyEvm } from '@tetherto/wdk-wallet-evm'
 import ZerionProtocol from 'wdk-protocol-swidge-zerion'
 
 const USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7' // USD₮ on Ethereum
+const XAUT = '0x68749665ff8d2d112fa859aa293f07a622782f38' // XAU₮ on Ethereum
 const USDT0_ARBITRUM = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9' // USD₮0 on Arbitrum
 
 // Quote as the wallet that will execute the swidge, so balances and
@@ -40,22 +41,22 @@ const account = new WalletAccountReadOnlyEvm(address, {
 const zerion = new ZerionProtocol(account, { apiKey: process.env.ZERION_API_KEY })
 
 const swap = await zerion.quoteSwidge({
-  fromToken: 'native',
-  toToken: USDT,
-  fromTokenAmount: 10n ** 16n // 0.01 ETH
+  fromToken: USDT,
+  toToken: XAUT,
+  fromTokenAmount: 10_000_000n // 10 USD₮
 })
 
-console.log(`0.01 ETH -> USD₮ on Ethereum: ${swap.toTokenAmount} (min ${swap.toTokenAmountMin})`)
+console.log(`10 USD₮ -> XAU₮ on Ethereum: ${swap.toTokenAmount} (min ${swap.toTokenAmountMin})`)
 
 for (const fee of swap.fees) {
   console.log(`  ${fee.type} fee: ${fee.amount} ${fee.token}${fee.included ? ' (included in rate)' : ''}`)
 }
 
 const bridge = await zerion.quoteSwidge({
-  fromToken: 'native',
+  fromToken: USDT,
   toToken: USDT0_ARBITRUM,
   toChain: 'arbitrum',
-  fromTokenAmount: 10n ** 16n // 0.01 ETH
+  fromTokenAmount: 10_000_000n // 10 USD₮
 })
 
-console.log(`0.01 ETH Ethereum -> USD₮0 Arbitrum: ${bridge.toTokenAmount} (min ${bridge.toTokenAmountMin}), ~${bridge.estimatedDuration}s`)
+console.log(`10 USD₮ Ethereum -> USD₮0 Arbitrum: ${bridge.toTokenAmount} (min ${bridge.toTokenAmountMin}), ~${bridge.estimatedDuration}s`)
