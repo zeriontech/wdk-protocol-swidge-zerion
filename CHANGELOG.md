@@ -13,13 +13,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `swidge()` with a standard account that approves first quotes the swap again after the approval is confirmed and checks `maxNetworkFeeBps` again; a failure carries the approval in `transactions`.
 - Validation of API quotes: the input amount must equal the request, and the native value of a same-chain swap is bounded by the input amount (for a native input) plus the native fees of the quote.
 - The constructor validates `maxNetworkFeeBps`, `maxProtocolFeeBps`, `slippagePercent`, `approvalPollIntervalMs` and `approvalTimeoutMs`, and `ZerionApiClient` validates `timeoutMs`, `maxRetries` and `retryDelayMs` (`ValueError`). `quoteSwidge()` validates `minAmountOut`.
-- Types of the Zerion API payloads (`ZerionApiQuotesResponse`, `ZerionApiFungible` and the rest), `ZerionSwidgeConfig` for the `swidge()` config, `ZerionProtocolSettings` and `ZerionCustomClientConfig`. The `swidge()` config and the transactions sent to the wallet use the types of `@tetherto/wdk-wallet-evm` and `@tetherto/wdk-wallet-evm-erc-4337`, which are now dependencies for their types only.
+- Types of the Zerion API payloads (`ZerionApiQuotesResponse`, `ZerionApiFungible` and the rest), `ZerionSwidgeConfig` for the `swidge()` config, `ZerionProtocolSettings` and `ZerionCustomClientConfig`. The `swidge()` config and the transactions sent to the wallet use the types of `@tetherto/wdk-wallet-evm` and `@tetherto/wdk-wallet-evm-erc-4337`, which are optional peer dependencies.
 - CI runs the unit gates on Node 20 and 22. `npm run test:packed` fails when the module or WDK Core gets its own copy of `@tetherto/wdk-wallet`; `PACKED_CHECK_ONLY=1` runs only the install check.
 - README sections on the `swidge()` config, legacy `swap()` / `bridge()` results, publishing and migration.
 
 - `ZerionProtocol` named export, `ISwidgeProtocol` re-export and the `toSwidgeErrorReason` helper.
-- Re-exports from `@tetherto/wdk-wallet/protocols`, so callers can import everything from this package: the error classes that the API can throw (`AccountRequiredError`, `ReadOnlyAccountRequiredError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError`, `SwidgeError`, `SwapError`, `BridgeError`, `MaximumFeeExceededError`, `NoSuchElementError`, `DisposalError`), `SwidgeProtocol`, `SwidgeErrorReason`, and the types `SwidgeStatus`, `SwidgeFeeType`, `SwidgeCommonOptions`, `SwidgeExactInOptions`, `SwidgeExactOutOptions`. Also the `ZerionProtocolSpecificConfig` type.
-- `@throws` documentation for `ZerionApiClient`, the `ZerionProtocol` constructor and `DisposalError` on `swidge()`.
+- Re-exports from `@tetherto/wdk-wallet/protocols`, so callers can import everything from this package: the error classes that the API can throw (`AccountRequiredError`, `ReadOnlyAccountRequiredError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError`, `SwidgeError`, `SwapError`, `BridgeError`, `MaximumFeeExceededError`, `NoSuchElementError`, `DisposalError`), `SwidgeProtocol`, `SwidgeErrorReason`, and the types `SwidgeStatus`, `SwidgeFeeType`, `SwidgeCommonOptions`, `SwidgeExactInOptions`, `SwidgeExactOutOptions`, plus `SwapOptions`, `SwapResult`, `BridgeOptions` and `BridgeResult` of the inherited `swap()` and `bridge()`. Also the `ZerionProtocolSpecificConfig` type.
+- `@throws` documentation for `ZerionApiClient`, the `ZerionProtocol` constructor and `DisposalError` on `swidge()`. `ZerionApiError` and `ZerionQuoteError` have their own `@throws` tag on every method that throws them, including `ZerionApiError` on `getSwidgeStatus()`, `getSupportedChains()` and `getSupportedTokens()`.
+- The constructor throws `ValueError` when the configuration has both `apiKey` and `client`; the API key was ignored.
 - `toProviderErrorReason` helper and the `NO_ROUTE_FOUND` reason constant.
 - Type exports for the public API: `ZerionApiClientConfig`, `ZerionSwidgeStatusOptions`, `ZerionSwidgeStatusResult`, `ZerionSwidgeSupportedChain`, `ZerionSwidgeSupportedToken` and `ZerionSwidgeSupportedTokensOptions`.
 - Errors thrown by `swidge()` after its first transaction was sent carry `transactions`, the transactions sent so far.
@@ -47,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Tests drive the real wallet classes and stub only the network edge; the live tests moved to `tests/integration`.
 - Built against `@tetherto/wdk-wallet-evm-erc-4337` 1.0.0-beta.29.
 
-- `@tetherto/wdk-wallet` is a caret dependency (`^1.0.0-beta.27`), so the module shares one copy with `@tetherto/wdk` and `registerProtocol` recognises it. The wallet modules (`@tetherto/wdk-wallet-evm`, `@tetherto/wdk-wallet-evm-erc-4337`) stay development dependencies; the module does not import them at runtime.
+- `@tetherto/wdk-wallet` is a caret dependency (`^1.0.0-beta.27`), so the module shares one copy with `@tetherto/wdk` and `registerProtocol` recognises it. The wallet modules (`@tetherto/wdk-wallet-evm`, `@tetherto/wdk-wallet-evm-erc-4337`) are optional peer dependencies (`^1.0.0-beta.29`): the module does not import them at runtime, and they pin their own `@tetherto/wdk-wallet`, so as dependencies they could install a second copy of it.
 - `quoteSwidge()` (and `quoteSwap()` / `quoteBridge()`) no longer apply the fee caps and no longer throw `MaximumFeeExceededError`. `swidge()` still enforces them.
 - `ZerionApiError.reason` is a `ProviderErrorReason` value where one exists (`UNAUTHORIZED`, `FORBIDDEN`, `REQUEST_TIMEOUT`, `INTERNAL_SERVER_ERROR`, `NETWORK_ERROR`); the rest use the module's own values `NOT_FOUND` (404), `RATE_LIMITED` (429), `BAD_REQUEST` (any other 4xx) and `INVALID_RESPONSE` (an invalid payload). `toProviderErrorReason` always returns a reason. `code` always keeps the title. Network failures use `code: 'NETWORK_ERROR'` (was `'network_error'`), timeouts `REQUEST_TIMEOUT`, and both carry the original error as `cause`.
 - `ZerionQuoteError.reason` is `'NO_ROUTE_FOUND'` when no route exists (it was `undefined`, because `SwidgeErrorReason` has no `ROUTE_NOT_SUPPORTED`).
@@ -55,7 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `getSwidgeStatus` maps receipt status `1` to completed (pending for bridges), `0` to failed and anything else to pending. A source transaction replaced by another with the same nonce reports `cancelled` instead of staying `pending`. ERC-4337 accounts use the user operation's `success` flag, so a reverted user operation reports `failed`.
 - `getSupportedTokens` returns `[]` for a chain Zerion does not support, instead of throwing `ValueError`.
 - `types/` is maintained by hand; the build no longer generates or patches it. `npm run build:types` is replaced by `npm run test:types`.
-- Examples use USD₮.
+- Examples use Tether assets only: a USD₮ → XAU₮ swap and a USD₮ → USD₮0 bridge.
 - The Bare entry loads `bare-wdk-runtime` (it was `bare-node-runtime`), as `create-wdk-module` generates it.
 - ERC-4337 accounts in token-paymaster mode: the network fee is quoted and reported in the paymaster token, and `maxNetworkFeeBps` converts it with that token's decimals and Zerion price. The cap fails closed (`MaximumFeeExceededError`) when the fee cannot be converted. Before, the fee was labelled with the native token and the cap never triggered.
 - Built against `@tetherto/wdk-wallet` 1.0.0-beta.28 (range `^1.0.0-beta.27`); the README badge follows the reader's colour scheme.
@@ -86,7 +87,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An error after a send could lose the hashes of the sent transactions when it could not carry them.
 - `maxRetries: -1` or `NaN` made every API request throw `undefined`.
 
-- A non-string `refundAddress` (for example `null`) throws `ValueError` instead of `TypeError`.
 - Waived protocol fees, which the API reports without a denomination or fiat value, no longer reject quotes or fail fee-cap checks.
 - Receipt and transaction lookups, approval polling and broadcasting surface provider failures as `ProviderError`; unknown swidge ids throw the module's `NoSuchElementError` even when the wallet packages carry their own copy of `@tetherto/wdk-wallet`.
 

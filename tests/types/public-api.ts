@@ -56,6 +56,10 @@ import {
   type SwidgeExactOutOptions,
   type SwidgeFeeType,
   type SwidgeStatus,
+  type SwapOptions,
+  type SwapResult,
+  type BridgeOptions,
+  type BridgeResult,
   type ZerionProtocolSpecificConfig
 } from 'wdk-protocol-swidge-zerion'
 
@@ -97,6 +101,12 @@ type SwidgeExecutionConfig = NonNullable<Parameters<ZerionProtocol['swidge']>[1]
 
 const swidgeExecutionConfigIsNotAny: IsAny<SwidgeExecutionConfig> = false
 const swidgeExecutionConfigIsZerionSwidgeConfig: IsEqual<SwidgeExecutionConfig, ZerionSwidgeConfig> = true
+
+// The inherited swap() and bridge() take and return the re-exported types.
+const swapOptionsAreSwapOptions: IsEqual<Parameters<ZerionProtocol['swap']>[0], SwapOptions> = true
+const swapResultIsSwapResult: IsEqual<Awaited<ReturnType<ZerionProtocol['swap']>>, SwapResult> = true
+const bridgeOptionsAreBridgeOptions: IsEqual<Parameters<ZerionProtocol['bridge']>[0], BridgeOptions> = true
+const bridgeResultIsBridgeResult: IsEqual<Awaited<ReturnType<ZerionProtocol['bridge']>>, BridgeResult> = true
 
 // The class is available under both the default and the named export.
 const sameClass: typeof ZerionProtocol = NamedZerionProtocol

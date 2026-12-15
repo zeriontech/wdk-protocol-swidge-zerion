@@ -45,7 +45,9 @@ For documentation on the complete WDK ecosystem, see https://docs.wdk.tether.io.
 npm install wdk-protocol-swidge-zerion
 ```
 
-The module depends on `@tetherto/wdk-wallet` with a caret range (`^1.0.0-beta.27`), so it shares one copy with `@tetherto/wdk`. WDK Core recognises protocols with `instanceof`, so a second copy would make `registerProtocol` ignore the module. It also depends on `@tetherto/wdk-wallet-evm` and `@tetherto/wdk-wallet-evm-erc-4337` (caret ranges), for their TypeScript types only: the module never imports them at runtime, so install the wallet module you use yourself.
+The module depends on `@tetherto/wdk-wallet` with a caret range (`^1.0.0-beta.27`), so it shares one copy with `@tetherto/wdk`. WDK Core recognises protocols with `instanceof`, so a second copy would make `registerProtocol` ignore the module.
+
+`@tetherto/wdk-wallet-evm` and `@tetherto/wdk-wallet-evm-erc-4337` are optional peer dependencies (`^1.0.0-beta.29`): install the wallet module you use yourself. The module never imports them at runtime; its TypeScript types use theirs. Both wallet packages pin their own `@tetherto/wdk-wallet` version, so as dependencies of this module they could pull in a second copy of it.
 
 You will need a Zerion API key: create one at https://dashboard.zerion.io. Copy [`.env.example`](.env.example) to `.env` to run the demo and the examples locally.
 
@@ -63,6 +65,7 @@ import ZerionProtocol from 'wdk-protocol-swidge-zerion'
 const seed = 'test only example nut use this real life secret phrase must random'
 
 const USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7' // USD₮ on Ethereum
+const XAUT = '0x68749665ff8d2d112fa859aa293f07a622782f38' // XAU₮ on Ethereum
 
 const wdk = new WDK(seed)
   // An RPC that answers eth_getTransactionReceipt for any hash (see "Status semantics")
@@ -72,20 +75,20 @@ const wdk = new WDK(seed)
 const account = await wdk.getAccount('ethereum', 0)
 const zerion = account.getSwidgeProtocol('zerion')
 
-// Quote: 0.01 ETH -> USD₮ on the account's chain
+// Quote: 10 USD₮ -> XAU₮ on the account's chain
 const quote = await zerion.quoteSwidge({
-  fromToken: 'native',
-  toToken: USDT,
-  fromTokenAmount: 10n ** 16n // 0.01 ETH (base units)
+  fromToken: USDT,
+  toToken: XAUT,
+  fromTokenAmount: 10_000_000n // 10 USD₮ (base units, 6 decimals)
 })
 
 console.log(quote.toTokenAmount, quote.toTokenAmountMin, quote.fees)
 
 // Execute (REAL FUNDS)
 const result = await zerion.swidge({
-  fromToken: 'native',
-  toToken: USDT,
-  fromTokenAmount: 10n ** 16n,
+  fromToken: USDT,
+  toToken: XAUT,
+  fromTokenAmount: 10_000_000n,
   slippage: 0.01 // 1%
 })
 
@@ -163,7 +166,7 @@ Because this module implements the WDK Swidge interface, the standalone interfac
 // SwapProtocol interface
 const swapResult = await zerion.swap({
   tokenIn: USDT,
-  tokenOut: 'native',
+  tokenOut: XAUT,
   tokenInAmount: 10_000_000n
 })
 
@@ -208,7 +211,7 @@ Parameters:
 | `approvalPollIntervalMs` | `number` | `3000` | How often a standard account checks whether its approval is confirmed |
 | `approvalTimeoutMs` | `number` | `180000` | How long a standard account waits for its approval before failing |
 
-The constructor throws `ValueError` when there is neither an API key nor a client, or when a numeric option is outside its range.
+The constructor throws `ValueError` when there is neither an API key nor a client, when there are both, or when a numeric option is outside its range.
 
 ### Methods
 
