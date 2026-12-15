@@ -368,6 +368,8 @@ export class ZerionApiClient {
    * @param {number | string} [params.slippagePercent] - The maximum slippage in percent (default: a slippage that the
    *   API picks for the pair).
    * @param {string} [params.currency] - The currency of the fiat values in the response (default: 'usd').
+   * @param {boolean} [params.gasSponsored] - True if something other than the native coin of the wallet pays the gas,
+   *   such as a paymaster: the API then does not require native coin for gas (default: false).
    * @returns {Promise<ZerionApiQuotesResponse>} The quotes.
    * @throws {ZerionApiError} If the Zerion API cannot be reached, rejects the request, or returns a body that is not
    *   JSON.
@@ -382,7 +384,8 @@ export class ZerionApiClient {
       'output[chain_id]': params.outputChainId,
       'output[fungible_id]': params.outputFungibleId,
       slippage_percent: params.slippagePercent,
-      currency: params.currency
+      currency: params.currency,
+      gas_sponsored: params.gasSponsored ? 'true' : undefined
     })
   }
 

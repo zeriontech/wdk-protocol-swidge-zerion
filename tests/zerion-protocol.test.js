@@ -1175,6 +1175,26 @@ describe('ZerionProtocol', () => {
         expect(quote.fees).toEqual([{ ...DUMMY_NETWORK_FEE, amount: 4_600_800n, token: 'paymaster-token-id' }, DUMMY_PROTOCOL_FEE])
       })
 
+      const quoteRequestUrl = () => new URL(zerionFetchMock.mock.calls.find(([url]) => url.includes('/v1/swap/quotes/'))[0])
+
+      test.each([
+        ['pays gas with a paymaster token', PAYMASTER_TOKEN_CONFIG, 'true'],
+        ['is sponsored', { isSponsored: true, paymasterUrl: PAYMASTER_URL }, 'true'],
+        ['pays gas with native coins', { useNativeCoins: true }, null]
+      ])('should ask for routes without native coin for gas only if the account %s', async (_, config, gasSponsored) => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        await createProtocol(erc4337Account(config)).quoteSwidge(TOKEN_OPTIONS)
+
+        expect(quoteRequestUrl().searchParams.get('gas_sponsored')).toBe(gasSponsored)
+      })
+
+      test('should not ask for routes without native coin for gas for a standard account', async () => {
+        await createProtocol(evmAccount()).quoteSwidge(TOKEN_OPTIONS)
+
+        expect(quoteRequestUrl().searchParams.has('gas_sponsored')).toBe(false)
+      })
+
       test('should quote a sponsored user operation without a network fee', async () => {
         zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
 
@@ -1660,6 +1680,19 @@ describe('ZerionProtocol', () => {
     })
 
     describe('with an ERC-4337 account', () => {
+      test.each([
+        ['a sponsorship', { useNativeCoins: true }, { useNativeCoins: false, isSponsored: true, paymasterUrl: PAYMASTER_URL }, 'true'],
+        ['native coins', PAYMASTER_TOKEN_CONFIG, { useNativeCoins: true }, null]
+      ])('should ask for routes by the fee payment of the call when the call pays gas with %s', async (_, accountConfig, callConfig, gasSponsored) => {
+        zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS })] } }))
+
+        await createProtocol(erc4337Account(accountConfig)).swidge(TOKEN_OPTIONS, callConfig)
+
+        const url = new URL(zerionFetchMock.mock.calls.find(([url]) => url.includes('/v1/swap/quotes/'))[0])
+
+        expect(url.searchParams.get('gas_sponsored')).toBe(gasSponsored)
+      })
+
       test('should send the approval and the swap in one user operation', async () => {
         zerionFetchMock.mockImplementation(zerionApi({ quotes: { data: [makeQuote({ from: SAFE_ADDRESS, approve: true })] } }))
 

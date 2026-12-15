@@ -400,7 +400,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
   async quoteSwidge (options) {
     const { request, context } = await this._buildQuoteRequest(options)
 
-    const quote = this._selectQuote(await this._client.getSwapQuotes(request))
+    const quote = this._selectQuote(await this._client.getSwapQuotes({ ...request, gasSponsored: this._isGasPaidByPaymaster(undefined) }))
 
     const { mapped } = await this._prepareQuote(quote, context, undefined)
 
@@ -459,7 +459,7 @@ export default class ZerionProtocol extends SwidgeProtocol {
 
     const { request, context } = await this._buildQuoteRequest(options)
 
-    const quote = this._selectQuote(await this._client.getSwapQuotes(request))
+    const quote = this._selectQuote(await this._client.getSwapQuotes({ ...request, gasSponsored: this._isGasPaidByPaymaster(walletConfig) }))
 
     const { mapped, swapTx, approveTx, networkFee } = await this._prepareQuote(quote, context, walletConfig)
 
@@ -1121,6 +1121,20 @@ export default class ZerionProtocol extends SwidgeProtocol {
       approveTx,
       networkFee
     }
+  }
+
+  /**
+   * Whether a paymaster pays the gas of the account: an erc-4337 account that
+   * is sponsored or pays with a token, so it needs no native coin for gas.
+   *
+   * @private
+   */
+  _isGasPaidByPaymaster (walletConfig) {
+    if (!isErc4337Account(this._account)) return false
+
+    const config = { ...this._account.config, ...walletConfig }
+
+    return !config.useNativeCoins
   }
 
   /** @private */
