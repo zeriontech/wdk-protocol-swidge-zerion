@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- ERC-4337 accounts that are sponsored or pay gas with a paymaster token get routes without holding native coin: the quote request sets `gas_sponsored=true` (`ZerionApiClient.getSwapQuotes` option `gasSponsored`). Routes that spend native coin themselves still need it.
 - `ZerionErrorReason`, a frozen object with every `reason` that the module sets when the WDK enums have no fitting value: `NOT_FOUND`, `RATE_LIMITED`, `BAD_REQUEST`, `INVALID_RESPONSE`, `RPC_ERROR`, `CHAIN_MISMATCH`, `BROADCAST_OUTCOME_UNKNOWN`, `APPROVAL_TIMEOUT`, `NO_ROUTE_FOUND`, `REVERTED`, `APPROVAL_REVERTED`, `APPROVAL_DROPPED` and `INCOMPLETE_EXECUTION`.
 - `swidge()` checks, before the first send, that the provider of the account is on the chain of the quote (`ProviderError` with reason `CHAIN_MISMATCH`).
 - `swidge()` with a standard account that approves first quotes the swap again after the approval is confirmed and checks `maxNetworkFeeBps` again; a failure carries the approval in `transactions`.

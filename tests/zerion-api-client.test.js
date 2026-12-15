@@ -193,7 +193,8 @@ describe('ZerionApiClient', () => {
         outputChainId: 'arbitrum',
         outputFungibleId: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
         slippagePercent: 1,
-        currency: 'usd'
+        currency: 'usd',
+        gasSponsored: true
       }
 
       fetchMock.mockResolvedValue(jsonResponse(DUMMY_QUOTES))
@@ -212,7 +213,8 @@ describe('ZerionApiClient', () => {
         '&output%5Bchain_id%5D=arbitrum' +
         '&output%5Bfungible_id%5D=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' +
         '&slippage_percent=1' +
-        '&currency=usd',
+        '&currency=usd' +
+        '&gas_sponsored=true',
         REQUEST_INIT
       )
       expect(quotes).toEqual(DUMMY_QUOTES)

@@ -114,7 +114,7 @@ const status = await zerion.getSwidgeStatus(result.id)
 
 ERC-4337 accounts need a bundler URL (and a paymaster URL for sponsored or token-paid gas) from a provider that supports the target chain. Without them the account cannot send or quote user operations.
 
-> **Gasless accounts cannot swap yet.** The Zerion API builds no executable route for a wallet that holds no native coin; `quoteSwidge()` and `swidge()` then throw `ZerionQuoteError` with the reason `INSUFFICIENT_BALANCE` (Zerion code `not_enough_base_asset_balance`). An ERC-4337 account that pays gas with a paymaster therefore needs some native coin as well. See [Known limitations](#️-known-limitations).
+> **Paymaster-paid accounts need no native coin for gas.** When an ERC-4337 account is sponsored or pays gas with a paymaster token (for the call: its own configuration merged with the `swidge()` config), the module asks the Zerion API for routes with `gas_sponsored=true`, so a wallet that holds no native coin still gets executable routes. A route that spends native coin itself (a native input, or a bridge fee paid in native coin) still needs it; for those Zerion keeps returning `not_enough_base_asset_balance`, and the module throws `ZerionQuoteError` with the reason `INSUFFICIENT_BALANCE`.
 
 ```javascript
 import ZerionProtocol from 'wdk-protocol-swidge-zerion'
@@ -338,7 +338,7 @@ All EVM chains where Zerion supports trading (Ethereum, Base, Arbitrum, Optimism
 
 ## ⚠️ Known limitations
 
-- **Gasless accounts.** For a wallet that holds no native coin, the Zerion API returns a quote without an executable transaction (Zerion code `not_enough_base_asset_balance`); the module throws `ZerionQuoteError` with the reason `INSUFFICIENT_BALANCE`. An ERC-4337 account that relies on a paymaster therefore cannot swap until it holds some native coin.
+- **Native coin for native value.** An ERC-4337 account whose gas a paymaster pays needs no native coin, but a route that spends native coin itself (a native input, or a bridge fee paid in native coin) does; Zerion then returns `not_enough_base_asset_balance` and the module throws `ZerionQuoteError` with the reason `INSUFFICIENT_BALANCE`. A standard account always needs native coin for gas.
 - **USD₮ allowance reset.** USD₮ on Ethereum rejects an approval from one non-zero allowance to another. The module does not send a reset to zero first. When an account holds a partial allowance for the route's spender (for example after an approval whose swap failed), the wallet's simulation of the approval reverts and the module throws `SwidgeError` with the reason `REVERTED`. Reset the allowance with your wallet (for example `account.approve({ token, spender, amount: 0 })` with `@tetherto/wdk-wallet-evm`), then quote again.
 - **Solana is a destination only.** Solana-native accounts cannot be a source, and a Solana destination needs `recipient`.
 - **Exact input only.** The Zerion API has no exact-output mode, so `toTokenAmount` throws `ValueError`.
